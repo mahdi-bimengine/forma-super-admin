@@ -573,6 +573,7 @@ function renderProjectView(project, flik = 'overview', historik = 'push') {
   vhReset();
   bhReset();
   gkReset();
+  soReset();
   visaFlik(flik, historik);
 }
 
@@ -584,7 +585,7 @@ function renderProjectView(project, flik = 'overview', historik = 'push') {
 // projektväljaren.
 
 const FLIKAR = ['overview', 'data-management', 'issues', 'granskningar', 'parameterkontroll',
-                'ritningsgranskning', 'veckokontroll', 'vyhantering', 'behorigheter', 'assets'];
+                'ritningsgranskning', 'veckokontroll', 'vyhantering', 'behorigheter', 'samordning', 'assets'];
 
 let _onskatHubId = null;  // kontot projektväljaren ska visa, från adressen
 
@@ -669,6 +670,7 @@ function osparatArbete() {
     typeof _vj !== 'undefined' ? _vj : null,
   ];
   if (vyer.some(t => t?.kor && !t.kor.klar)) return 'Vyer uppdateras just nu.';
+  if (typeof _so !== 'undefined' && _so?.osparat) return 'Samordningsplanen har osparade ändringar.';
   return null;
 }
 
@@ -698,6 +700,7 @@ function renderSidebar(activeTab) {
     views:  `<svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="15" height="14" rx="1.5"/><path stroke-linecap="round" d="M2.5 8h15M8 8v9"/></svg>`,
     lock:   `<svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="9" width="12" height="9" rx="1.5"/><path stroke-linecap="round" d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>`,
     week:   `<svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="4" width="15" height="13.5" rx="1.5"/><path stroke-linecap="round" d="M2.5 8h15M6.5 2.5v3M13.5 2.5v3"/><path stroke-linecap="round" stroke-linejoin="round" d="M7 12.5l1.8 1.8L13 10"/></svg>`,
+    plan:   `<svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/><path stroke-linecap="round" d="M2.5 7.5h15M7.5 7.5v9M12.5 7.5v9"/><rect x="8.5" y="9" width="3" height="2.5" rx=".5" fill="currentColor" stroke="none"/></svg>`,
     review: `<svg class="w-4 h-4" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 2.5h5.5l4 4V16a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 16V4A1.5 1.5 0 0 1 6 2.5z"/><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 11.5l1.8 1.8L13 9.5"/></svg>`,
   };
 
@@ -739,6 +742,7 @@ function renderSidebar(activeTab) {
       ${navItem('veckokontroll',   'Veckokontroll',   ICONS.week)}
       ${navItem('vyhantering',     'Vyhantering',     ICONS.views)}
       ${navItem('behorigheter',    'Behörigheter',    ICONS.lock)}
+      ${navItem('samordning',      'Samordning',      ICONS.plan)}
       ${navItem('assets',          'Assets',          ICONS.layers)}
     </div>
 
@@ -768,6 +772,7 @@ function visaFlik(tab, historik) {
   if (tab === 'vyhantering')     vhOppnaFlik();
   if (tab === 'behorigheter')    bhOppnaFlik();
   if (tab === 'granskningar')    gkOppnaFlik();
+  if (tab === 'samordning')      soOppnaFlik();
   if (tab === 'data-management') renderPlaceholder('Data Management');
   if (tab === 'issues')          isOppnaFlik();
   if (tab === 'assets')          renderPlaceholder('Assets');
