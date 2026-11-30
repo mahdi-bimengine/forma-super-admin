@@ -9,14 +9,24 @@
 // Deltagarna klistras in från den senaste Outlook-kallelsen och sparas i
 // planfilen i projektet, aldrig i koden.
 
-// Var länk och deltagare för kortet ligger: blocket, eller kortet självt.
+// Var länk och deltagare för kortet ändras: blocket, eller kortet självt.
 function soSerie(k) {
   return k.block.length === 1 ? soBlock(k.block[0]) || k : k;
 }
 
+// Mötestiden kan också ha en serie (till exempel en allmän onsdagskallelse).
+// Den gäller för kort vars block inte har någon egen.
+function soTidSerie(k) {
+  return k.tid && k.tid !== SO_UTANFOR ? soTid(k.tid) : null;
+}
+
 function soKortLank(k) {
-  const l = soSerie(k).lank || '';
-  return /^https?:\/\//i.test(l.trim()) ? l.trim() : '';
+  const l = (soSerie(k).lank || soTidSerie(k)?.lank || '').trim();
+  return /^https?:\/\//i.test(l) ? l : '';
+}
+
+function soKortDeltagare(k) {
+  return soDeltagare(soSerie(k).deltagare || soTidSerie(k)?.deltagare || '');
 }
 
 // "Namn Efternamn <namn@foretag.se>; annan@foretag.se" → [{ namn, mejl }].
@@ -96,7 +106,7 @@ function soKallelseIcs() {
     `SUMMARY:${esc(soMotesRubrik(k))}`,
     lank ? `LOCATION:${esc(lank)}` : 'LOCATION:Microsoft Teams',
     soMotesText(k) ? `DESCRIPTION:${esc(soMotesText(k))}` : '',
-    ...soDeltagare(soSerie(k).deltagare).map(d => `ATTENDEE;${d.namn ? `CN="${d.namn.replace(/"/g, '')}";` : ''}ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:${d.mejl}`),
+    ...soKortDeltagare(k).map(d => `ATTENDEE;${d.namn ? `CN="${d.namn.replace(/"/g, '')}";` : ''}ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:${d.mejl}`),
     'END:VEVENT', 'END:VCALENDAR',
   ].filter(Boolean).map(vik);
   const blob = new Blob([rader.join('\r\n') + '\r\n'], { type: 'text/calendar;charset=utf-8' });
@@ -115,14 +125,14 @@ function soKallelseOutlook() {
   if (tid.fel) return vkToast(tid.fel, 'red');
   const q = new URLSearchParams({
     subject: soMotesRubrik(k), startdt: tid.start.toISOString(), enddt: tid.slut.toISOString(),
-    body: soMotesText(k), to: soDeltagare(soSerie(k).deltagare).map(d => d.mejl).join(','),
+    body: soMotesText(k), to: soKortDeltagare(k).map(d => d.mejl).join(','),
   });
   window.open(`https://outlook.office.com/calendar/deeplink/compose?${q}`, '_blank', 'noopener');
 }
 
 async function soKopieraDeltagare() {
   const k = soValtKort();
-  const d = k ? soDeltagare(soSerie(k).deltagare) : [];
+  const d = k ? soKortDeltagare(k) : [];
   if (!d.length) return vkToast('Inga deltagare att kopiera.', 'red');
   try {
     await navigator.clipboard.writeText(d.map(x => x.namn ? `${x.namn} <${x.mejl}>` : x.mejl).join('; '));
@@ -136,7 +146,8 @@ async function soKopieraDeltagare() {
 function soKallelseHtml(k) {
   const ruta = 'w-full border border-ads-border rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-ads-blue';
   const knapp = 'text-xs border border-ads-border rounded px-2 py-1 hover:bg-ads-gray';
-  const s = soSerie(k), lank = soKortLank(k), delt = soDeltagare(s.deltagare);
+  const s = soSerie(k), lank = soKortLank(k), delt = soKortDeltagare(k), ts = soTidSerie(k);
+  const arvt = !s.lank && !s.deltagare && (ts?.lank || ts?.deltagare);
   const galler = k.block.length === 1 ? `gäller alla möten för ${soEsc(s.namn)}` : k.block.length ? 'gäller bara det här mötet' : 'välj block först';
   const kanBoka = k.tid && k.tid !== SO_UTANFOR && k.vecka;
   return `
@@ -144,6 +155,7 @@ function soKallelseHtml(k) {
       <summary class="text-[11px] text-ads-muted cursor-pointer select-none">
         Möteslänk och kallelse ${lank ? '· länk finns' : ''} · ${soAntalText(delt.length)}</summary>
       <div class="space-y-2 mt-2">
+        ${arvt ? `<p class="text-[11px] text-ads-muted">Länk och deltagare kommer från mötestiden ${soEsc(ts.namn)}. Fyll i nedan för en egen serie.</p>` : ''}
         ${lank ? `<a href="${soEsc(lank)}" target="_blank" rel="noopener" class="inline-block text-xs rounded px-2 py-1 bg-ads-blue text-white hover:bg-ads-blue-dark">Anslut till mötet ↗</a>` : ''}
         <div><label class="block text-[11px] text-ads-muted mb-0.5">Möteslänk (${galler})</label>
           <input class="${ruta}" value="${soEsc(s.lank || '')}" placeholder="https://teams.microsoft.com/…" ${k.block.length ? '' : 'disabled'}
@@ -158,6 +170,50 @@ function soKallelseHtml(k) {
         </div>` : ''}
       </div>
     </details>`;
+}
+
+// ── Import av mötesserier ─────────────────────────────────────────────────────
+// En JSON-fil med länk och deltagare per block (nyckel = blockets id) och per
+// mötestid (nyckel = mötestidens namn):
+// { "block": { "A": { "lank": "...", "deltagare": "..." } }, "mottider": { "Ons em": { ... } } }
+
+function soValjSerier() {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = '.json';
+  inp.onchange = async () => {
+    const fil = inp.files[0];
+    if (!fil) return;
+    try {
+      soImporteraSerier(JSON.parse(await fil.text()));
+    } catch (err) {
+      vkToast(`Kunde inte läsa filen: ${vkFelText(err)}`, 'red');
+    }
+  };
+  inp.click();
+}
+
+function soImporteraSerier(data) {
+  const p = _so.plan, traff = [], saknas = [];
+  soSnap();
+  for (const [id, v] of Object.entries(data?.block || {})) {
+    const b = p.block.find(x => x.id === id);
+    if (!b) { saknas.push(`block ${id}`); continue; }
+    if (v.lank !== undefined) b.lank = String(v.lank);
+    if (v.deltagare !== undefined) b.deltagare = String(v.deltagare);
+    traff.push(b.namn);
+  }
+  for (const [namn, v] of Object.entries(data?.mottider || {})) {
+    const t = p.mottider.find(x => x.namn === namn);
+    if (!t) { saknas.push(`mötestiden ${namn}`); continue; }
+    if (v.lank !== undefined) t.lank = String(v.lank);
+    if (v.deltagare !== undefined) t.deltagare = String(v.deltagare);
+    traff.push(t.namn);
+  }
+  if (!traff.length) { _so.angra.pop(); return vkToast('Inget i filen matchade planens block eller mötestider.', 'red'); }
+  soAndrat();
+  soRitaInstallningar();
+  vkToast(`Länk och deltagare inlästa för ${traff.join(', ')}.${saknas.length ? ` Hittades inte: ${saknas.join(', ')}.` : ''} Spara för att behålla.`);
 }
 
 // ── Veckolistan ───────────────────────────────────────────────────────────────

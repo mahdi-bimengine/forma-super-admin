@@ -28,6 +28,14 @@ function soInstallningarHtml() {
         <button onclick="soFlyttaTid(${i},1)" class="${knapp}" ${i < p.mottider.length - 1 ? '' : 'disabled'} title="Flytta ned">↓</button></td>
       <td class="text-xs text-ads-muted pr-2">${p.kort.filter(k => k.tid === t.id).length} möten</td>
       <td>${radera('mottider', i)}</td>
+    </tr>
+    <tr class="border-b border-ads-border">
+      <td colspan="7" class="pb-2">
+        <div class="grid grid-cols-[1fr_1fr] gap-2">
+          <input class="${ruta}" value="${soEsc(t.lank)}" placeholder="Möteslänk för en allmän serie på tiden (valfritt)" oninput="soAndraRad('mottider',${i},'lank',this.value)">
+          <textarea class="${ruta}" rows="1" placeholder="Deltagare i den allmänna serien (valfritt)"
+                    oninput="soAndraRad('mottider',${i},'deltagare',this.value)">${soEsc(t.deltagare)}</textarea>
+        </div></td>
     </tr>`).join('');
 
   const block = p.block.map((b, i) => `
@@ -60,7 +68,7 @@ function soInstallningarHtml() {
 
   return `
     <div class="max-w-5xl p-6 space-y-4">
-      ${kort('Mötestider', 'Raderna i rutnätet. Flera tider kan ligga parallellt samma dag. Tas en tid bort hamnar dess möten på hyllan.', `
+      ${kort('Mötestider', 'Raderna i rutnätet. Flera tider kan ligga parallellt samma dag. Tas en tid bort hamnar dess möten på hyllan. Länk och deltagare på en mötestid gäller för kort vars block saknar egna.', `
         <table><thead><tr class="text-[11px] text-ads-muted text-left"><th>Namn</th><th>Dag</th><th>Start</th><th>Slut</th><th colspan="3"></th></tr></thead>
         <tbody>${tider}</tbody></table>
         <button onclick="soLaggTill('mottider')" class="${knapp} mt-2">+ Lägg till mötestid</button>`)}
@@ -81,6 +89,8 @@ function soInstallningarHtml() {
         </div>`)}
       ${kort('Importera', 'Ersätter möten, leveranser, händelser och anteckningar med innehållet i en Excel-fil från den fristående samordningsplaneraren. Mötestider och befintliga block behålls. Ångra fungerar.', `
         <button onclick="soValjExcel()" class="${knapp}">Importera från Excel…</button>`)}
+      ${kort('Importera mötesserier', 'Läser in Teams-länk och deltagare per block och mötestid från en JSON-fil. Övrigt i planen ändras inte. Ångra fungerar.', `
+        <button onclick="soValjSerier()" class="${knapp}">Importera länkar och deltagare…</button>`)}
     </div>`;
 }
 

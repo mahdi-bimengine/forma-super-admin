@@ -102,7 +102,7 @@ function soDiff(fore, efter) {
 
   const listor = [
     ['block', 'blocket', x => x.namn, ['namn', 'text', 'fyll', 'lank', 'deltagare']],
-    ['mottider', 'mötestiden', x => x.namn, ['namn', 'dag', 'start', 'slut']],
+    ['mottider', 'mötestiden', x => x.namn, ['namn', 'dag', 'start', 'slut', 'lank', 'deltagare']],
     ['leveranser', 'leverans', x => `${efter.block.find(b => b.id === x.block)?.namn || fore.block.find(b => b.id === x.block)?.namn || x.block} ${x.disciplin}`.trim(), ['block', 'disciplin']],
   ];
   for (const [lista, ord, namn, falt] of listor) {
