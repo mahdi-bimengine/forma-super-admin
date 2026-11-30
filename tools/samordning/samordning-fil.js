@@ -34,20 +34,24 @@ function soTomPlan() {
   return {
     mottider: soStandardTider(), block: [],
     kort: [], leveranser: [], handelser: {}, anteckningar: {}, veckor: { fran: null, till: null }, namnprefix: '',
+    logg: [],
   };
 }
 
 // Fyller i det som saknas, så att äldre eller handskrivna filer går att öppna.
 function soNormalisera(d) {
   const p = { ...soTomPlan(), ...(d || {}) };
-  for (const f of ['mottider', 'block', 'kort', 'leveranser']) if (!Array.isArray(p[f])) p[f] = soTomPlan()[f];
+  for (const f of ['mottider', 'block', 'kort', 'leveranser', 'logg']) if (!Array.isArray(p[f])) p[f] = soTomPlan()[f];
   for (const f of ['handelser', 'anteckningar']) if (!p[f] || typeof p[f] !== 'object') p[f] = {};
   if (!p.veckor || typeof p.veckor !== 'object') p.veckor = { fran: null, till: null };
   p.kort = p.kort.map(k => ({
     id: k.id || soNyttId('k'), vecka: k.vecka || null, tid: k.tid || null,
     block: Array.isArray(k.block) ? k.block : [],
     namn: k.namn || '', innehall: k.innehall || '', status: SO_STATUS.includes(k.status) ? k.status : 'Förslag', kommentar: k.kommentar || '',
+    lank: k.lank || '', deltagare: k.deltagare || '',
   }));
+  // Möteslänk och deltagare för blockets mötesserie.
+  p.block = p.block.map(b => ({ ...b, lank: b.lank || '', deltagare: b.deltagare || '' }));
   p.leveranser = p.leveranser.map(l => ({ id: l.id || soNyttId('l'), block: l.block || '', disciplin: l.disciplin || '', datum: l.datum || null, status: l.status || '' }));
   return p;
 }
@@ -90,13 +94,16 @@ async function soLas() {
     let data;
     try { data = JSON.parse(text); } catch { throw new Error(`${SO_FIL} i projektet är inte giltig JSON.`); }
     if (data?.typ && data.typ !== SO_FILTYP) throw new Error(`${SO_FIL} i projektet är inte en samordningsplan.`);
+    const plan = soNormalisera(data);
+    soAutoGenomfort(plan);
     Object.assign(_so, {
-      plan: soNormalisera(data), dubletter, osparat: false, angra: [], valt: null,
+      plan, dubletter, osparat: false, angra: [], valt: null, loggNotis: null,
       fil: { itemId, versionId: tip?.id || null, andrad: data.sparad || tip?.attributes?.lastModifiedTime || null,
              andradAv: data.sparadAv || tip?.attributes?.lastModifiedUserName || null,
              mapp: mapp ? { id: mapp.id, sokvag: vkMappNamnAv(mapp) } : null },
       laddad: true, laddar: false,
     });
+    soSattBas();
   } catch (err) {
     if (_currentProject?.id !== projektId) return;
     Object.assign(_so, { laddar: false, fel: vkFelText(err) });
@@ -105,7 +112,8 @@ async function soLas() {
 }
 
 function soNyPlan() {
-  Object.assign(_so, { plan: soTomPlan(), laddad: true, tom: false, osparat: true, angra: [], vy: 'installningar' });
+  Object.assign(_so, { plan: soTomPlan(), laddad: true, tom: false, osparat: true, angra: [], vy: 'installningar', loggNotis: 'Skapade planen' });
+  soSattBas();
   renderSamordning();
   vkToast('Ny plan. Lägg till block och leveranser och spara sedan.');
 }
@@ -146,12 +154,19 @@ async function soSpara(skrivOver = false) {
     if (!mapp?.id) throw new Error('mappen där filen ligger gick inte att läsa');
     const sparad = new Date().toISOString();
     const sparadAv = _profile?.name || _profile?.email || '';
-    const text = JSON.stringify({ typ: SO_FILTYP, version: 1, sparad, sparadAv, ..._so.plan }, null, 2);
+    // Loggen: det som ändrats sedan planen lästes in, nyaste sist.
+    const rader = soLoggRader();
+    if (skrivOver) rader.push('Sparade över en nyare version');
+    const logg = [...(_so.plan.logg || []), ...rader.map(text => ({ tid: sparad, av: sparadAv, text }))].slice(-SO_LOGG_MAX);
+    const text = JSON.stringify({ typ: SO_FILTYP, version: 1, sparad, sparadAv, ..._so.plan, logg }, null, 2);
     const itemId = await writeTextFile(projektId, mapp.id, SO_FIL, text, f.itemId);
     const tip = await getItemTip(projektId, itemId).catch(() => null);
     if (_currentProject?.id !== projektId) return;
     _so.fil = { itemId, versionId: tip?.id || null, andrad: sparad, andradAv: sparadAv, mapp };
-    Object.assign(_so, { osparat: false, konflikt: null, mappval: null });
+    _so.plan.logg = logg;
+    Object.assign(_so, { osparat: false, konflikt: null, mappval: null, loggNotis: null });
+    soSattBas();
+    soRitaLogg();
     vkToast('Samordningsplanen är sparad i projektet.');
   } catch (err) {
     if (err.konflikt) _so.konflikt = { text: err.konflikt };
@@ -345,7 +360,8 @@ function soImportera(bok) {
   }
 
   if (_so.plan) soSnap();
-  Object.assign(_so, { plan, laddad: true, tom: false, osparat: true, vy: 'plan', valt: null });
+  Object.assign(_so, { plan, laddad: true, tom: false, osparat: true, vy: 'plan', valt: null,
+    loggNotis: `Importerade planen från Excel (${plan.kort.length} möten, ${plan.leveranser.length} leveranser)` });
   renderSamordning();
   vkToast(`Importerade ${plan.kort.length} möten och ${plan.leveranser.length} leveranser. Kontrollera och spara.`);
 }

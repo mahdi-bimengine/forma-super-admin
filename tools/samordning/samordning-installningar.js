@@ -38,6 +38,14 @@ function soInstallningarHtml() {
       <td class="pr-2"><span class="text-xs font-semibold rounded px-2 py-0.5" style="background:${b.fyll};color:${b.text}">${soEsc(b.namn)}</span></td>
       <td class="text-xs text-ads-muted pr-2">${p.kort.filter(k => k.block.includes(b.id)).length} möten</td>
       <td>${radera('block', i)}</td>
+    </tr>
+    <tr class="border-b border-ads-border">
+      <td colspan="6" class="pb-2">
+        <div class="grid grid-cols-[1fr_1fr] gap-2">
+          <input class="${ruta}" value="${soEsc(b.lank)}" placeholder="Möteslänk (Teams)" oninput="soAndraRad('block',${i},'lank',this.value)">
+          <textarea class="${ruta}" rows="1" placeholder="Deltagare – klistra in från senaste kallelsen"
+                    oninput="soAndraRad('block',${i},'deltagare',this.value)">${soEsc(b.deltagare)}</textarea>
+        </div></td>
     </tr>`).join('');
 
   const lev = p.leveranser.map((l, i) => `
@@ -56,7 +64,7 @@ function soInstallningarHtml() {
         <table><thead><tr class="text-[11px] text-ads-muted text-left"><th>Namn</th><th>Dag</th><th>Start</th><th>Slut</th><th colspan="3"></th></tr></thead>
         <tbody>${tider}</tbody></table>
         <button onclick="soLaggTill('mottider')" class="${knapp} mt-2">+ Lägg till mötestid</button>`)}
-      ${kort('Block', 'Blockens namn och färger. Tas ett block bort försvinner det från korten och dess leveranser tas bort.', `
+      ${kort('Block', 'Blockens namn, färger och mötesserie: Teams-länken och deltagarna som gäller för blockets alla möten. Tas ett block bort försvinner det från korten och dess leveranser tas bort.', `
         <table><tbody>${block}</tbody></table>
         <button onclick="soLaggTill('block')" class="${knapp} mt-2">+ Lägg till block</button>`)}
       ${kort('Leveranser', 'Visas som ◆ under rutnätet. Status Levererad visas grå, Utgår döljs och Accepterat undantag får röd ram.', `

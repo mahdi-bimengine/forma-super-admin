@@ -58,10 +58,7 @@ function soBlock(id) { return _so.plan.block.find(b => b.id === id) || null; }
 
 // Kortets datum: mötestidens dag i veckan, eller fredag för utanför mötestid.
 function soKortDatum(k) {
-  if (!k.vecka || !k.tid) return null;
-  if (k.tid === SO_UTANFOR) return soDagar(k.vecka, 4);
-  const t = soTid(k.tid);
-  return t ? soDagar(k.vecka, (t.dag || 1) - 1) : null;
+  return soKortDatumI(_so.plan, k);
 }
 
 function soTidText(t) {
@@ -122,6 +119,7 @@ function soSnap() {
 function soAndrat() {
   _so.osparat = true;
   soRitaVerktyg();
+  soRitaLogg();
 }
 
 function soAngra() {
@@ -159,17 +157,21 @@ function renderSamordning() {
           <div id="so-remsor"></div>
         </div>
         <aside class="w-80 shrink-0 overflow-auto bg-ads-gray p-3 space-y-3">
+          <div id="so-logg"></div>
           <div id="so-redigera"></div>
           <div id="so-lev"></div>
         </aside>
       </div>`}
+      <div id="so-lista"></div>
     </div>`;
   soRitaVerktyg();
   soRitaMappval();
   if (_so.vy === 'plan') {
     soRitaPlan();
     soRitaRedigera();
+    soRitaLogg();
   }
+  soRitaVeckolista();
 }
 
 function soStartHtml() {
@@ -216,12 +218,14 @@ function soStil() {
     .so-slot{min-height:62px;display:flex;flex-direction:column;gap:2px}
     .so-slot.past{background:#fafafa}
     .so-over{background:#dbe8fb!important;outline:2px dashed #0696D7;outline-offset:-3px}
-    .so-kort{border-radius:5px;padding:3px 5px;font-size:11px;line-height:1.25;font-weight:600;cursor:grab;white-space:pre-line;border:1px solid rgba(0,0,0,.08);flex:1}
+    .so-kort{position:relative;border-radius:5px;padding:3px 5px;font-size:11px;line-height:1.25;font-weight:600;cursor:grab;white-space:pre-line;border:1px solid rgba(0,0,0,.08);flex:1}
     .so-kort.past{opacity:.55}
     .so-kort.bokat{border:2px solid #000}
     .so-kort.valt{outline:3px solid #0696D7;outline-offset:1px}
     .so-kort.dim{opacity:.18}
     .so-kort .v{display:block;font-size:10px;font-weight:400;opacity:.85}
+    .so-anslut{float:right;margin:-1px -2px 0 3px;padding:0 4px;border-radius:3px;background:rgba(255,255,255,.7);color:inherit;font-weight:700;text-decoration:none}
+    .so-anslut:hover{background:#fff}
     .so-lev{display:flex;flex-direction:column;gap:2px;min-height:34px}
     .so-chip{border-radius:4px;padding:2px 4px;font-size:10.5px;font-weight:600;color:#fff;white-space:pre-line;line-height:1.2}
     .so-remsa{display:flex;gap:6px;align-items:stretch;min-height:64px;overflow-x:auto;padding:6px 10px;border-top:1px solid #e0e0e0}
@@ -247,6 +251,8 @@ function soRitaVerktyg() {
       ${_so.vy === 'plan' ? `
         <button onclick="soAngra()" class="${knapp}" title="Ångra (Ctrl+Z)">Ångra</button>
         <button onclick="soNyttKort(null, null)" class="${knapp}">+ Nytt kort</button>
+        <button onclick="soVeckolista()" class="${knapp}" title="Den här och nästa vecka som lista">Veckolista</button>
+        <button onclick="soVisaLogg()" class="${knapp} ${_so.visaLogg ? 'ring-1 ring-ads-blue' : ''}">Logg</button>
         <button onclick="soVisaVy('installningar')" class="${knapp}">Inställningar</button>`
       : `<button onclick="soVisaVy('plan')" class="${knapp}">← Till planen</button>`}
       <button onclick="soExportera()" class="${knapp}">Exportera Excel</button>
@@ -326,8 +332,12 @@ function soKortHtml(k) {
   const tips = [k.namn, d ? `${soDm(d)} ${tid || ''}` : k.tid === SO_UTANFOR ? 'Utanför mötestid, ingen vecka vald' : 'Ej schemalagt',
     k.innehall, `Status: ${k.status}`, k.kommentar].filter(Boolean).join('\n');
   const vecka = k.tid === SO_UTANFOR ? `<span class="v">${k.vecka ? `V${soVecka(k.vecka)}` : 'Ingen vecka'}</span>` : '';
+  const lank = soKortLank(k);
+  const anslut = lank && k.tid && k.tid !== SO_UTANFOR
+    ? `<a class="so-anslut" href="${soEsc(lank)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" title="Anslut till mötet">↗</a>` : '';
   return `<div class="${cls}" draggable="true" ondragstart="soDragStart(event,'${k.id}')" onclick="soValj('${k.id}')"
-               style="background:${f.fyll};color:${f.text}" title="${soEsc(tips)}">${vecka}${soEsc(soEtikett(k))}</div>`;
+               oncontextmenu="soHogerklick(event,'${k.id}')"
+               style="background:${f.fyll};color:${f.text}" title="${soEsc(tips)}">${anslut}${vecka}${soEsc(soEtikett(k))}</div>`;
 }
 
 function soRitaRemsor() {
@@ -425,16 +435,99 @@ function soSlapp(e, vecka, tid) {
   } else {
     if (k.vecka === vecka && k.tid === tid) return;
     soSnap();
-    // Ett kort som redan ligger i rutan byter plats med det som släpps.
-    const andra = _so.plan.kort.filter(x => x.vecka === vecka && x.tid === tid && x.id !== k.id);
-    if (andra.length === 1) { andra[0].vecka = k.vecka; andra[0].tid = k.tid; }
-    k.vecka = vecka;
-    k.tid   = tid;
+    soFlyttaTill(k, vecka, tid);
   }
   _so.valt = k.id;
   soAndrat();
   soRitaPlan();
   soRitaRedigera();
+}
+
+// Flyttar kortet till en ruta. Ett kort som redan ligger där byter plats med det.
+function soFlyttaTill(k, vecka, tid) {
+  if (tid !== SO_UTANFOR) {
+    const andra = _so.plan.kort.filter(x => x.vecka === vecka && x.tid === tid && x.id !== k.id);
+    if (andra.length === 1) { andra[0].vecka = k.vecka; andra[0].tid = k.tid; }
+  }
+  k.vecka = vecka;
+  k.tid   = tid;
+}
+
+// Piltangenter: ←/→ en vecka, ↑/↓ till mötestiden ovanför eller under.
+function soPil(tangent) {
+  const k = soValtKort();
+  if (!k?.tid || !k.vecka) return;
+  let { vecka, tid } = k;
+  if (tangent === 'ArrowLeft' || tangent === 'ArrowRight') {
+    vecka = soDagar(vecka, tangent === 'ArrowLeft' ? -7 : 7);
+  } else {
+    if (tid === SO_UTANFOR) return;
+    const t = _so.plan.mottider, i = t.findIndex(x => x.id === tid) + (tangent === 'ArrowUp' ? -1 : 1);
+    if (i < 0 || i >= t.length) return;
+    tid = t[i].id;
+  }
+  soSnap();
+  soFlyttaTill(k, vecka, tid);
+  soAndrat();
+  soRitaPlan();
+  soRitaRedigera();
+  document.querySelector('#so-root .so-kort.valt')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+// Högerklick: markera kortet och visa Upprepa i panelen.
+function soHogerklick(e, id) {
+  e.preventDefault();
+  _so.valt = id;
+  _so.oppenUpprepa = true;
+  soRitaPlan();
+  soRitaRedigera();
+  const el = document.getElementById('so-upprepa');
+  el?.scrollIntoView({ block: 'nearest' });
+  el?.querySelector('select')?.focus();
+}
+
+// Kopior av kortet på samma mötestid var n:e vecka till och med en vecka.
+// Veckor där mötestiden redan är upptagen hoppas över.
+function soUpprepa() {
+  const k = soValtKort();
+  if (!k?.vecka || !k.tid || k.tid === SO_UTANFOR) return;
+  const steg = Number(document.getElementById('so-upp-steg')?.value) || 1;
+  const till = document.getElementById('so-upp-till')?.value;
+  if (!till) return;
+  soSnap();
+  let nya = 0, upptagna = 0;
+  for (let v = soDagar(k.vecka, 7 * steg); v <= till; v = soDagar(v, 7 * steg)) {
+    if (_so.plan.kort.some(x => x.vecka === v && x.tid === k.tid)) { upptagna++; continue; }
+    _so.plan.kort.push({ ...k, id: soNyttId('k'), vecka: v, block: [...k.block], status: 'Förslag', kommentar: '' });
+    nya++;
+  }
+  if (!nya) { _so.angra.pop(); return vkToast(upptagna ? 'Alla veckorna var redan upptagna.' : 'Inga veckor att lägga till.', 'red'); }
+  soAndrat();
+  soRitaPlan();
+  vkToast(`Lade till ${nya} möten${upptagna ? `. ${upptagna} ${upptagna === 1 ? 'vecka var upptagen' : 'veckor var upptagna'} och hoppades över` : ''}. Ctrl+Z ångrar.`);
+}
+
+function soUpprepaHtml(k) {
+  if (!k.vecka || !k.tid || k.tid === SO_UTANFOR) return '';
+  const ruta = 'border border-ads-border rounded px-1 py-1 text-xs';
+  const veckor = Array.from({ length: 30 }, (_, i) => soDagar(k.vecka, 7 * (i + 1)));
+  const tid = soTid(k.tid);
+  return `
+    <details id="so-upprepa" class="border-t border-ads-border pt-2" ${_so.oppenUpprepa ? 'open' : ''} ontoggle="_so.oppenUpprepa = this.open">
+      <summary class="text-[11px] text-ads-muted cursor-pointer select-none">Upprepa mötet</summary>
+      <div class="mt-2 text-xs text-ads-text space-y-2">
+        <p>Samma mötestid (${soEsc(tid?.namn || '')})
+          <select id="so-upp-steg" class="${ruta}">
+            ${[1, 2, 3, 4].map(n => `<option value="${n}" ${n === 2 ? 'selected' : ''}>${n === 1 ? 'varje vecka' : `var ${n}:e vecka`}</option>`).join('')}
+          </select>
+          till och med
+          <select id="so-upp-till" class="${ruta}">
+            ${veckor.map((v, i) => `<option value="${v}" ${i === 7 ? 'selected' : ''}>V${soVecka(v)}</option>`).join('')}
+          </select></p>
+        <button onclick="soUpprepa()" class="border border-ads-border rounded px-2 py-1 hover:bg-ads-gray">Lägg till möten</button>
+        <p class="text-[11px] text-ads-muted">Upptagna veckor hoppas över. De nya korten får status Förslag.</p>
+      </div>
+    </details>`;
 }
 
 // ── Kort: välja, skapa, ändra, ta bort ────────────────────────────────────────
@@ -507,7 +600,8 @@ function soRitaRedigera() {
       <div class="bg-white border border-ads-border rounded p-3 text-xs text-ads-muted">
         Klicka på ett kort för att ändra det. Dra korten mellan tider; släpps ett kort på en upptagen
         tid byter de plats. Dubbelklicka på en tom tid, eller använd + Nytt kort, för att skapa ett.
-        <kbd class="border rounded px-1">Delete</kbd> tar bort markerat kort och
+        Högerklick upprepar ett möte. Piltangenterna flyttar markerat kort en vecka
+        eller en mötestid. <kbd class="border rounded px-1">Delete</kbd> tar bort markerat kort och
         <kbd class="border rounded px-1">Ctrl+Z</kbd> ångrar.</div>`;
     return;
   }
@@ -539,6 +633,8 @@ function soRitaRedigera() {
         <select class="${ruta}" onchange="soAndraFalt('status', this.value, true)">
           ${SO_STATUS.map(s => `<option ${k.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div>${etikett('Kommentar')}<textarea class="${ruta}" rows="2" oninput="soAndraFalt('kommentar', this.value)">${soEsc(k.kommentar)}</textarea></div>
+      ${soKallelseHtml(k)}
+      ${soUpprepaHtml(k)}
       <div class="flex flex-wrap gap-1 pt-1">
         <button onclick="soDuplicera()" class="text-xs border border-ads-border rounded px-2 py-1 hover:bg-ads-gray">Duplicera</button>
         ${k.tid !== SO_UTANFOR ? `<button onclick="soFlytta('${SO_UTANFOR}')" class="text-xs border border-ads-border rounded px-2 py-1 hover:bg-ads-gray">Utanför mötestid</button>` : ''}
@@ -577,5 +673,8 @@ document.addEventListener('keydown', e => {
   const skriver = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !skriver) { e.preventDefault(); soAngra(); }
   else if (e.key === 'Delete' && !skriver && _so.valt) soTaBortKort(_so.valt);
+  else if (/^Arrow(Left|Right|Up|Down)$/.test(e.key) && !skriver && _so.valt && _so.vy === 'plan' && !_so.lista
+           && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); soPil(e.key); }
+  else if (e.key === 'Escape' && _so.lista) soVeckolista(null);
   else if (e.key === 'Escape' && !skriver) { _so.valt = null; _so.markeratBlock = null; soRitaPlan(); soRitaRedigera(); }
 });
