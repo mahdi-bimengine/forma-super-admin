@@ -190,10 +190,16 @@ function soStartHtml() {
         Projektet har ingen samordningsplan än. Börja med en tom plan eller importera en
         befintlig samordningsplan från Excel. Planen sparas som ${SO_FIL} i en mapp du väljer,
         och alla med åtkomst till mappen kan sedan öppna och ändra den här.</p>
-      <div class="flex gap-2">
-        <button onclick="soNyPlan()" class="text-sm rounded px-3 py-1.5 bg-ads-blue text-white hover:bg-ads-blue-dark">Ny tom plan</button>
+      <p class="text-sm text-ads-muted mb-4">
+        Finns planen redan i projektet men hittas inte? Välj Öppna befintlig plan och peka ut filen.
+        ${_so.sokfel ? `(Sökningen gick inte att göra i ${_so.sokfel} av projektets toppmappar, troligen för att du saknar läsrätt i dem.)` : ''}</p>
+      <div class="flex flex-wrap gap-2">
+        <button onclick="soFilval()" class="text-sm rounded px-3 py-1.5 bg-ads-blue text-white hover:bg-ads-blue-dark">Öppna befintlig plan…</button>
+        <button onclick="soNyPlan()" class="text-sm rounded px-3 py-1.5 border border-ads-border bg-white hover:bg-ads-gray">Ny tom plan</button>
         <button onclick="soValjExcel()" class="text-sm rounded px-3 py-1.5 border border-ads-border bg-white hover:bg-ads-gray">Importera från Excel…</button>
+        <button onclick="soLas()" class="text-sm rounded px-3 py-1.5 text-ads-blue hover:underline">Sök igen</button>
       </div>
+      <div id="so-mapp"></div>
     </div>`;
 }
 

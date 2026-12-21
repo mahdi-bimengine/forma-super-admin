@@ -58,57 +58,102 @@ function soNormalisera(d) {
 
 // ── Läsa ──────────────────────────────────────────────────────────────────────
 
+// Filen som senast öppnades i projektet, per webbläsare. Används när
+// mappsökningen inte hittar planen (sökningen kräver läsrätt i toppmappen och
+// ACC:s sökindex kan ligga efter).
+const soMinneNyckel = projektId => `forma-console:samordning:${projektId}`;
+function soMinnsFil(projektId, itemId) {
+  try {
+    if (itemId) localStorage.setItem(soMinneNyckel(projektId), itemId);
+    else localStorage.removeItem(soMinneNyckel(projektId));
+  } catch { /* Utan lagring får man välja filen igen nästa gång. */ }
+}
+function soMindFil(projektId) {
+  try { return localStorage.getItem(soMinneNyckel(projektId)); } catch { return null; }
+}
+
 async function soHittaFil(projektId) {
   const toppar  = await getTopFolders(_hubs[_hubIdx].id, projektId);
   const traffar = [];
+  let sokfel = 0;
   for (const topp of toppar) {
     try {
       traffar.push(...await searchFolder(projektId, topp.id, SO_FIL));
     } catch {
-      // En toppmapp som inte går att söka i ska inte stoppa resten.
+      // En toppmapp som inte går att söka i ska inte stoppa resten. Antalet
+      // visas, och filen kan då pekas ut med Öppna befintlig plan.
+      sokfel++;
     }
   }
   const filer = [...new Map(traffar.map(t => [t.itemId, t])).values()]
     .sort((a, b) => String(b.andrad || '').localeCompare(String(a.andrad || '')));
-  return { filer, dubletter: Math.max(0, filer.length - 1) };
+  return { filer, dubletter: Math.max(0, filer.length - 1), sokfel };
 }
 
 async function soLas() {
   const projektId = _currentProject.id;
-  Object.assign(_so, { laddar: true, laddad: false, fel: null, tom: false, konflikt: null });
+  Object.assign(_so, { laddar: true, laddad: false, fel: null, tom: false, konflikt: null, sokfel: 0, mappval: null });
   renderSamordning();
   try {
-    const { filer, dubletter } = await soHittaFil(projektId);
+    const { filer, dubletter, sokfel } = await soHittaFil(projektId);
     if (_currentProject?.id !== projektId) return;
-    if (!filer.length) {
-      Object.assign(_so, { laddar: false, tom: true, dubletter: 0 });
+    let itemId = filer[0]?.itemId || null;
+    // Sökningen hittade inget: prova filen som öppnades förra gången.
+    if (!itemId) {
+      const mind = soMindFil(projektId);
+      const tip = mind ? await getItemTip(projektId, mind).catch(() => null) : null;
+      if (_currentProject?.id !== projektId) return;
+      if (tip?.id && !/deleted/i.test(tip.attributes?.extension?.type || '')) itemId = mind;
+      else if (mind) soMinnsFil(projektId, null);
+    }
+    if (!itemId) {
+      Object.assign(_so, { laddar: false, tom: true, dubletter: 0, sokfel });
       return renderSamordning();
     }
-    const itemId = filer[0].itemId;
-    const [text, tip, mapp] = await Promise.all([
-      readTextFile(projektId, itemId),
-      getItemTip(projektId, itemId),
-      getItemParent(projektId, itemId).catch(() => null),
-    ]);
-    if (_currentProject?.id !== projektId) return;
-    let data;
-    try { data = JSON.parse(text); } catch { throw new Error(`${SO_FIL} i projektet är inte giltig JSON.`); }
-    if (data?.typ && data.typ !== SO_FILTYP) throw new Error(`${SO_FIL} i projektet är inte en samordningsplan.`);
-    const plan = soNormalisera(data);
-    soAutoGenomfort(plan);
-    Object.assign(_so, {
-      plan, dubletter, osparat: false, angra: [], valt: null, loggNotis: null,
-      fil: { itemId, versionId: tip?.id || null, andrad: data.sparad || tip?.attributes?.lastModifiedTime || null,
-             andradAv: data.sparadAv || tip?.attributes?.lastModifiedUserName || null,
-             mapp: mapp ? { id: mapp.id, sokvag: vkMappNamnAv(mapp) } : null },
-      laddad: true, laddar: false,
-    });
-    soSattBas();
+    await soLasFil(projektId, itemId, dubletter);
   } catch (err) {
     if (_currentProject?.id !== projektId) return;
     Object.assign(_so, { laddar: false, fel: vkFelText(err) });
   }
   renderSamordning();
+}
+
+// Öppnar en vald fil (Öppna befintlig plan) i stället för den sökningen ger.
+async function soOppnaVald(itemId) {
+  const projektId = _currentProject.id;
+  Object.assign(_so, { laddar: true, fel: null, tom: false, mappval: null });
+  renderSamordning();
+  try {
+    await soLasFil(projektId, itemId, 0);
+  } catch (err) {
+    if (_currentProject?.id !== projektId) return;
+    Object.assign(_so, { laddar: false, tom: true });
+    vkToast(`Kunde inte öppna filen: ${vkFelText(err)}`, 'red');
+  }
+  renderSamordning();
+}
+
+async function soLasFil(projektId, itemId, dubletter) {
+  const [text, tip, mapp] = await Promise.all([
+    readTextFile(projektId, itemId),
+    getItemTip(projektId, itemId),
+    getItemParent(projektId, itemId).catch(() => null),
+  ]);
+  if (_currentProject?.id !== projektId) return;
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error(`${SO_FIL} i projektet är inte giltig JSON.`); }
+  if (data?.typ && data.typ !== SO_FILTYP) throw new Error(`${SO_FIL} i projektet är inte en samordningsplan.`);
+  const plan = soNormalisera(data);
+  soAutoGenomfort(plan);
+  Object.assign(_so, {
+    plan, dubletter, osparat: false, angra: [], valt: null, loggNotis: null,
+    fil: { itemId, versionId: tip?.id || null, andrad: data.sparad || tip?.attributes?.lastModifiedTime || null,
+           andradAv: data.sparadAv || tip?.attributes?.lastModifiedUserName || null,
+           mapp: mapp ? { id: mapp.id, sokvag: vkMappNamnAv(mapp) } : null },
+    laddad: true, laddar: false,
+  });
+  soSattBas();
+  soMinnsFil(projektId, itemId);
 }
 
 function soNyPlan() {
@@ -163,6 +208,7 @@ async function soSpara(skrivOver = false) {
     const tip = await getItemTip(projektId, itemId).catch(() => null);
     if (_currentProject?.id !== projektId) return;
     _so.fil = { itemId, versionId: tip?.id || null, andrad: sparad, andradAv: sparadAv, mapp };
+    soMinnsFil(projektId, itemId);
     _so.plan.logg = logg;
     Object.assign(_so, { osparat: false, konflikt: null, mappval: null, loggNotis: null });
     soSattBas();
@@ -179,9 +225,17 @@ async function soSpara(skrivOver = false) {
 
 // ── Mappval första gången ─────────────────────────────────────────────────────
 
-function soMappval() {
+// Samma mappträd används för att öppna en befintlig plan: då visas även
+// JSON-filerna i mapparna, och ett klick på en fil öppnar den.
+function soFilval() {
+  if (_so.mappval && !_so.mappval.filer) _so.mappval = null;
+  soMappval(true);
+  soRitaMappval();
+}
+
+function soMappval(filer = false) {
   if (!_so.mappval) {
-    _so.mappval = { topp: { laddar: true }, innehall: new Map(), oppna: new Set(), vald: null, noder: [] };
+    _so.mappval = { topp: { laddar: true }, innehall: new Map(), oppna: new Set(), vald: null, noder: [], filer };
     getTopFolders(_hubs[_hubIdx].id, _currentProject.id)
       .then(items => { _so.mappval && (_so.mappval.topp = { items }); })
       .catch(err => { _so.mappval && (_so.mappval.topp = { fel: vkFelText(err) }); })
@@ -225,10 +279,21 @@ function soRitaMappval() {
   const el = document.getElementById('so-mapp');
   if (!el) return;
   const m = _so.mappval;
-  if (!m || _so.fil.itemId) { el.innerHTML = ''; return; }
+  if (!m || (_so.fil.itemId && !m.filer)) { el.innerHTML = ''; return; }
   const trad = m.topp.laddar ? `<p class="text-xs text-ads-muted px-3 py-3">Läser mappar…</p>`
     : m.topp.fel ? `<p class="text-xs text-red-600 px-3 py-3">${soEsc(m.topp.fel)}</p>`
     : soMappnoder(m.topp.items, 0, '') || `<p class="text-xs text-ads-muted px-3 py-3">Inga mappar.</p>`;
+  if (m.filer) {
+    el.innerHTML = `
+    <div class="mt-4 bg-white border border-ads-border rounded p-3">
+      <p class="text-xs text-ads-text mb-1">
+        Fäll ut mapparna och klicka på planfilen (${SO_FIL}) för att öppna den.
+        Fliken hittar den sedan direkt i den här webbläsaren.</p>
+      <div class="border border-ads-border rounded max-h-72 overflow-auto py-1">${trad}</div>
+      <button onclick="_so.mappval = null; soRitaMappval()" class="text-xs text-ads-muted hover:underline mt-2">Avbryt</button>
+    </div>`;
+    return;
+  }
   el.innerHTML = `
     <div class="px-4 py-3 bg-white border-b border-ads-border">
       <p class="text-xs text-ads-text mb-1">
@@ -252,7 +317,7 @@ function soMappnoder(items, djup, foralder) {
     const under = !oppen ? ''
       : inne?.laddar ? `<p class="text-xs text-ads-muted py-1" style="${indrag}">Läser…</p>`
       : inne?.fel    ? `<p class="text-xs text-red-600 py-1" style="${indrag}">${soEsc(inne.fel)}</p>`
-      : soMappnoder(inne?.items, djup + 1, sokvag);
+      : soMappnoder(inne?.items, djup + 1, sokvag) + (m.filer ? soFilnoder(inne?.items, djup + 1) : '');
     return `
       <div class="flex items-center gap-1.5 py-1 pr-3 rounded hover:bg-ads-gray text-sm select-none" style="padding-left:${8 + djup * 18}px">
         <button onclick="soMappOppna(${i})" aria-label="${oppen ? 'Fäll ihop' : 'Fäll ut'}" class="text-ads-muted p-0.5">
@@ -264,6 +329,19 @@ function soMappnoder(items, djup, foralder) {
           <span class="truncate ${vald ? 'text-ads-blue font-medium' : 'text-ads-text'}">${soEsc(namn)}</span>
         </button>
       </div>${under}`;
+  }).join('');
+}
+
+function soFilnoder(items, djup) {
+  const filer = (items || []).filter(it => it.type === 'items' && !it.attributes?.hidden && /\.json$/i.test(vkMappNamnAv(it)));
+  if (!filer.length) return '';
+  return filer.map(it => {
+    const namn = vkMappNamnAv(it), plan = namn.toLowerCase() === SO_FIL;
+    return `
+      <button onclick="soOppnaVald('${soEsc(it.id)}')" class="flex items-center gap-2 w-full py-1 pr-3 rounded hover:bg-ads-gray text-sm text-left" style="padding-left:${30 + djup * 18}px">
+        <span class="text-ads-muted">📄</span>
+        <span class="truncate ${plan ? 'text-ads-blue font-medium' : 'text-ads-text'}">${soEsc(namn)}</span>
+      </button>`;
   }).join('');
 }
 
