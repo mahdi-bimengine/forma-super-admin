@@ -448,8 +448,8 @@ function isfPassaIn(modell, f) {
   if (!ref) return;
   const D = isfKartMatris(ref.ifc).invert().multiply(isfKartMatris(f.ifc));
   const flytt = new T.Vector3().setFromMatrixPosition(D);
-  const vriden = Math.abs(Math.atan2(D.elements[1], D.elements[0]));
-  if (flytt.length() < 1e-4 && vriden < 1e-7) return;
+  // Räknas även när de två har samma georeferens: den som laddades först kan ha en
+  // annan, och då har ref redan flyttats från sin vanliga plats.
   if (flytt.length() > 1e5) { console.warn('Modellvisaren: georeferensen pekar på en annan plats', f.ifc.namn); return; }
   // IFC har Z uppåt, visaren Y uppåt: (x, y, z) → (x, z, −y).
   const C = new T.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
