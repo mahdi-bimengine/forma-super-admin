@@ -313,7 +313,7 @@ async function ibcfKrockar(arende, post) {
     for (const x of alla) {
       if (x.d > 0) break;
       if (performance.now() - start > IBCF_MAX_PAR_MS) { ut.oraknat = true; break; }
-      x.p.skarning = await iskrSkarning(x.a, x.b);
+      await iskrPlats(x.p);
     }
     // Går in i varandra, nuddar eller oklart, isär.
     const grad = ({ p, d }) => !p.skarning ? (isfSammaPlats(p.a.modelId, p.b.modelId) === 'ja' ? 2 + d : 1) : ({ in: 0, nuddar: 1, oklart: 1 })[iskrOmdome(p)] ?? 2 + p.skarning.hogst;

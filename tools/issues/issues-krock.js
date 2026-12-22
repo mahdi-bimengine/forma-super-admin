@@ -952,9 +952,12 @@ function iskrOmdome(par) {
 // Krockens plats räknas ut först när den ska visas.
 async function iskrPlats(par) {
   if (!par.skarning) {
-    if (par.a && par.b) par.skarning = await iskrSkarning(par.a, par.b);
+    // Går filerna inte att lägga mot varandra säger läget mellan elementen inget. Då
+    // visas det ena, helst det i filen med georeferens.
+    const skilda = par.a && par.b && isfSammaPlats(par.a.modelId, par.b.modelId) === 'nej';
+    if (par.a && par.b && !skilda) par.skarning = await iskrSkarning(par.a, par.b);
     else {
-      const e = par.a || par.b;
+      const e = skilda && _isf.laddade.get(par.a.modelId)?.grupp === -1 ? par.b : par.a || par.b;
       const lada = await _isf.varld.fm.list.get(e.modelId).getMergedBox([e.localId]);
       par.skarning = { typ: 'halv', lada, mitt: lada.getCenter(new _isf.varld.THREE.Vector3()) };
     }

@@ -1605,27 +1605,37 @@ function isfStang() {
 // projektets geometri på den egna datorn, som ACC:s egen synkning.
 
 const ISF_CACHE_DB  = 'forma-lattmodell';
+const ISF_CACHE_VANTA_MS = 2000;
 const ISF_CACHE_MAX = 1.5 * 1024 * 1024 * 1024;
 
 // 'frag' har filerna, 'info' deras storlek och när de användes senast. Då behöver
 // inte alla filer läsas för att se hur mycket plats de tar.
+// Har en annan flik en äldre version av appen öppen går databasen inte att byta
+// förrän den stängs. Frågan ligger då kvar i webbläsarens kö, och nya frågor skulle
+// vänta bakom den. Därför svaras det nej direkt tills just den frågan har gått fram.
 function isfCacheDb() {
   if (!_isf.db) {
     _isf.db = new Promise((klar, fel) => {
       const r = indexedDB.open(ISF_CACHE_DB, 2);
+      const nej = text => { const l = Promise.reject(new Error(text)); l.catch(() => {}); return l; };
+      // Inget svar alls: samma sak som upptagen.
+      const vakt = setTimeout(() => upptagen(), ISF_CACHE_VANTA_MS);
+      const upptagen = () => { clearTimeout(vakt); fel(new Error('modellcachen är upptagen')); _isf.db = nej('modellcachen är upptagen'); };
       r.onupgradeneeded = () => {
+        clearTimeout(vakt);
         for (const n of [...r.result.objectStoreNames]) r.result.deleteObjectStore(n);
         for (const n of ['frag', 'info']) r.result.createObjectStore(n, { keyPath: 'nyckel' });
       };
       r.onsuccess = () => {
-        r.result.onversionchange = () => { r.result.close(); _isf.db = null; };
-        klar(r.result);
+        clearTimeout(vakt);
+        const db = r.result;
+        db.onversionchange = () => { db.close(); _isf.db = null; };
+        klar(db);
+        _isf.db = Promise.resolve(db);
       };
-      r.onerror = () => fel(r.error);
-      // En annan flik har en äldre version öppen: hämta ur ACC så länge.
-      r.onblocked = () => fel(new Error('modellcachen är upptagen'));
+      r.onerror = () => { clearTimeout(vakt); fel(r.error); _isf.db = null; };
+      r.onblocked = upptagen;
     });
-    _isf.db.catch(() => { _isf.db = null; });
   }
   return _isf.db;
 }
