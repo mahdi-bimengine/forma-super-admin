@@ -1,5 +1,8 @@
 # Modellvy on light Fragments models (That Open)
 
+> 2026-12-22: the viewer's behaviour (clash colours, cuts, controls, load order) is described in
+> docs/SPEC-ARENDEVISARE.md. Where this file differs, that one is right.
+
 Why: Modellvy (docs/PLAN-ARENDEVY.md) loads Model Coordination views through Autodesk's viewer, and real
 views are too heavy. Mahdi's decision (2026-11-05/06): convert chosen IFC files (always available, every
 project exports IFC) to That Open's Fragments (.frag), store them in ACC, and show issues on those, placed

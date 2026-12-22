@@ -4,6 +4,33 @@ Decided by Mahdi in an interview on 2026-11-10. This replaces earlier one-line
 requests about the section box and the plan section. Change the viewer only
 against this list, one check at a time.
 
+## Changed 2026-12-22 (this wins over the list below)
+
+Mahdi asked for a viewer that feels like Model Coordination, where **the clash
+is visible** and **the view can be edited with clip planes**, fast to load and
+exact in where it puts issues. That replaces rule 5, rule 3's box is now
+editable, and rule 4's standard view is closer.
+
+- **Clash:** the two elements are red and green and the line where they meet is
+  yellow. They shine through what is in front. The surroundings are shown, faded
+  (default) or hidden. An issue with several clashes can be stepped through.
+- **Which elements:** from the clash group in Model Coordination
+  (`tests/:id/resources`, `issues-krock.js`). Without a group, or if no element
+  matches, the clash is worked out from the geometry at the pin and is called
+  "Trolig krock" (probable clash).
+- **Cuts:** a section box (six arrows and a rotate ring) and free planes (move and
+  tilt), dragged in the view (`issues-snitt.js`). A new issue resets them.
+- **Controls:** toolbar, view cube, right-click menu and a full-window view with
+  the issue list (`issues-kontroller.js`).
+- **Loading:** the issue's own models first, the rest afterwards.
+
+Tested 2026-12-22 with a made-up building in a local copy, with made-up answers
+from ACC: 33 of 33 clashes landed within about 1 mm across the element, also
+when one file had another map position and was turned 30°. With 24 models and
+93,528 elements the first clash showed with 3 models loaded.
+**Not tested against real clash groups.** The names inside the result files and
+whether the browser may fetch them come from Autodesk's documentation.
+
 ## What the view is for
 
 When Mahdi clicks an issue he needs to see two things: **where in the building

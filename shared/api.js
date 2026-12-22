@@ -528,6 +528,13 @@ async function postAssignedClashState(projectId, testId, gruppIds) {
   return Array.isArray(res) ? res : res?.groups || [];
 }
 
+// Clashkörningens resultatfiler: { type, extension, url, headers, validUntil }.
+// Adresserna är tillfälliga, så de hämtas på nytt varje gång. Vilka två objekt
+// som krockar står bara här (se issues-krock.js).
+async function listClashTestResources(projectId, testId) {
+  return mcSidor(`${CLASH_BASE}/${mcContainer(projectId)}/tests/${testId}/resources`, res => res.resources || []);
+}
+
 async function getAssignedClashState(projectId, testId) {
   return mcSidor(`${CLASH_BASE}/${mcContainer(projectId)}/tests/${testId}/clashes/assigned`, res => res.groups || [], CLASH_SIDA);
 }
