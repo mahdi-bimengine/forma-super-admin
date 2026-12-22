@@ -138,6 +138,10 @@ async function iskvVisa(krock, nr = 0) {
     if (!farger.has(e.modelId)) farger.set(e.modelId, new Map());
     if (!farger.get(e.modelId).has(e.localId)) farger.get(e.modelId).set(e.localId, farg);
   }
+  for (const e of par.flera || []) {
+    if (!farger.has(e.modelId)) farger.set(e.modelId, new Map());
+    farger.get(e.modelId).set(e.localId, ISKV_FARG_A);
+  }
   _iskv.farger = farger;
   await iskvMala();
   if (min !== _iskvNr) return null;
@@ -153,9 +157,9 @@ async function iskvVisa(krock, nr = 0) {
 async function iskvLager(par, plats) {
   const v = _isf.varld;
   const T = v.THREE;
-  const [ta, tb, linjer] = await Promise.all([
-    par.a ? iskrTrianglar(par.a) : null,
-    par.b ? iskrTrianglar(par.b) : null,
+  const element = par.flera ? par.flera.map(e => [e, ISKV_FARG_A]) : [[par.a, ISKV_FARG_A], [par.b, ISKV_FARG_B]];
+  const [ytor, linjer] = await Promise.all([
+    Promise.all(element.filter(([e]) => e).map(async ([e, farg]) => [await iskrTrianglar(e), farg])),
     plats.linjer?.length ? iskvTjockaLinjer(plats.linjer) : null,
   ]);
   if (_iskv.krock?.par[_iskv.nr] !== par || _isf.varld !== v) return;
@@ -163,8 +167,7 @@ async function iskvLager(par, plats) {
   const g = _iskv.grupp = new T.Group();
   // Samma lista som renderaren klipper med, så att lagret följer snittet.
   const klipp = v.world.renderer.clippingPlanes;
-  for (const [t, farg] of [[ta, ISKV_FARG_A], [tb, ISKV_FARG_B]]) {
-    if (!t) continue;
+  for (const [t, farg] of ytor) {
     const geo = new T.BufferGeometry();
     // Lagret ligger relativt elementets mitt, för precisionens skull.
     const mitt = t.lada.getCenter(new T.Vector3());
@@ -241,6 +244,7 @@ function iskvRitaKort() {
     ruta.innerHTML = ram(`<div class="px-3 py-2 text-ads-muted">${k.fel ? felText
       : k.totalt && _isf.laddar ? 'Letar efter elementen medan modellerna laddas…'
       : k.formlost ? 'Ärendets element har ingen egen form i modellen (till exempel en våning eller en trappa), så läget går inte att avgöra.'
+      : k.osaker ? iskvOsakerText()
       : k.totalt ? 'Ärendets element finns inte i den lätta modellen. De kan vara borttagna, eller så ingår inte deras IFC-filer.' : k.trasigVy ? 'Ärendets vy i BCF-filen är trasig och gick inte att läsa, så elementen är inte kända.' : k.kalla === 'bcf' ? 'BCF-filen anger inget element för ärendet.' : 'Ärendet anger inget element.'}</div>`);
     return;
   }
@@ -251,8 +255,11 @@ function iskvRitaKort() {
   const [prick, lage] = !s ? ['', '']
     : s.typ === 'skar' && s.djupt ? [ISKV_FARG_A, 'Elementen går fortfarande in i varandra. Den gula linjen visar var.']
     : s.typ === 'inuti' ? [ISKV_FARG_A, 'Det ena elementet ligger fortfarande helt inne i det andra.']
+    : s.typ === 'skar' && s.djupt === null ? ['', 'Elementens ytor möts, men det går inte att avgöra om de går in i varandra eller bara nuddar.']
+    : s.oppen ? ['', `Elementens ytor möts inte (avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}), men det ena ligger inne i det andra. Det andra är en öppen yta utan tjocklek i modellen, så det går inte att avgöra om de går in i varandra.`]
     : s.typ === 'skar' || (s.typ === 'nara' && s.avstand !== null && s.avstand < 0.0005) ? ['#F28C0F', 'Elementen nuddar varandra, men går inte in i varandra.']
     : s.typ === 'nara' ? [ISKV_FARG_B, `Elementen går inte in i varandra i den här versionen. Avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}.`]
+    : par.flera ? ['', 'Ärendet har för många element för att veta vilka som hör ihop. De visas utan omdöme.']
     : ['', _isf.laddar ? 'Letar efter det andra elementet medan modellerna laddas…'
       : par.formlost ? 'Det andra elementet har ingen egen form i modellen (till exempel en våning eller en trappa), så läget går inte att avgöra.'
       : k.kalla === 'nal' || (k.kalla === 'bcf' && !par.saknad) ? (k.fel ? '' : k.kalla === 'bcf' ? 'BCF-filen anger bara det här elementet.' : 'Ärendet anger bara det här elementet.')
@@ -263,10 +270,10 @@ function iskvRitaKort() {
       <span class="shrink-0 mt-0.5 w-3 h-3 rounded-sm" style="background:${farg}"></span>
       <span class="min-w-0">
         <span class="block truncate font-medium text-ads-text">${vkEsc(d?.namn || namnMc || d?.klass || (e ? '…' : 'Okänt element'))}</span>
-        <span class="block truncate text-[11px] text-ads-muted">${e ? vkEsc([d?.klass, d?.fil].filter(Boolean).join(' · ')) : par.formlost ? 'Har ingen egen form i modellen' : 'Finns inte i den lätta modellen'}</span>
+        <span class="block truncate text-[11px] text-ads-muted">${e ? vkEsc([d?.klass, d?.fil].filter(Boolean).join(' · ')) : par.formlost ? 'Har ingen egen form i modellen' : par.osaker ? 'Går inte att peka ut säkert' : 'Finns inte i den lätta modellen'}</span>
       </span></button>`;
   const antal = k.par.length;
-  const ensam = !par.b && !par.formlost && (k.kalla === 'nal' || (k.kalla === 'bcf' && !par.saknad));
+  const ensam = par.flera ? false : !par.b && !par.formlost && (k.kalla === 'nal' || (k.kalla === 'bcf' && !par.saknad));
   ruta.innerHTML = ram(`
     <div class="flex items-center gap-2 px-3 py-1.5 border-b border-ads-border/60">
       <span class="font-semibold text-ads-text">Ärendets element</span>
@@ -275,7 +282,7 @@ function iskvRitaKort() {
       <button onclick="iskvVaxlaKort()" class="text-ads-muted hover:text-ads-text" title="${_iskv.hopfalld ? 'Visa mer' : 'Visa mindre'}">${_iskv.hopfalld ? '▾' : '▴'}</button>
     </div>
     ${_iskv.hopfalld ? '' : `
-      <div class="py-1">${sida(ISKV_FARG_A, par.a, par.namnA, par.namn?.[0], 'a')}${ensam ? '' : sida(ISKV_FARG_B, par.b, par.namnB, par.namn?.[1], 'b')}</div>
+      ${par.flera ? `<div class="px-3 pt-2 pb-1 flex items-center gap-2 font-medium text-ads-text"><span class="shrink-0 w-3 h-3 rounded-sm" style="background:${ISKV_FARG_A}"></span>${par.flera.length} element</div>` : `<div class="py-1">${sida(ISKV_FARG_A, par.a, par.namnA, par.namn?.[0], 'a')}${ensam ? '' : sida(ISKV_FARG_B, par.b, par.namnB, par.namn?.[1], 'b')}</div>`}
       ${lage ? `<div class="px-3 pb-2 flex items-start gap-2 text-ads-text">${prick ? `<span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${prick}"></span>` : ''}<span>${lage}</span></div>` : ''}
       <div class="px-3 pb-2 text-[11px] text-ads-muted space-y-1">${gomd ? '<div>En av modellerna är dold i listan Modeller, så bara elementets kanter syns.</div>' : ''}
         ${felText ? `<div>${felText}</div>` : ''}
@@ -293,7 +300,12 @@ function iskvRitaKort() {
 }
 
 // Varför det andra elementet inte syns: borttaget ur filen, eller så saknas filen.
+function iskvOsakerText() {
+  return 'Elementets Revit-nummer finns i modellen, men ärendet säger inte säkert vilken fil det hör till. Det kan vara fel element, så det visas inte.';
+}
+
 function iskvSaknasText(par) {
+  if (par.osaker) return iskvOsakerText();
   const fil = par.a ? par.filB : par.filA;
   const f = fil && ilmFiler(_isf.projektId).find(x => x.ifc.itemId === fil);
   return f ? `Det andra elementet finns inte kvar i ${vkEsc(f.ifc.namn)}. Det är borttaget eller har fått ett nytt id.`

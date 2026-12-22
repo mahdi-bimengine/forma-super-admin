@@ -29,6 +29,7 @@ const _ibcf = {
   kontroll: null,       // text
 };
 
+const IBCF_MAX_PAR_AV = 6;    // fler element än så visas utan par och omdöme
 const IBCF_MAX_DELAR = 200;   // element per ärende som slås upp
 const IBCF_FOT       = 0.3048;
 
@@ -273,34 +274,32 @@ async function ibcfKrockar(arende, post) {
   const hittade = [];
   for (const d of post.delar.slice(0, IBCF_MAX_DELAR)) {
     const el = await iskrHitta(d);
-    if (!el) { ut.saknas++; continue; }
+    if (!el) { ut.saknas++; if (d.osaker) ut.osaker = true; continue; }
     if (!await iskrHarForm(el)) { ut.formlost = true; continue; }
     if (hittade.some(h => h.modelId === el.modelId && h.localId === el.localId)) continue;
     hittade.push({ ...el, lada: await v.fm.list.get(el.modelId).getMergedBox([el.localId]) });
   }
   const formlost = !!ut.formlost;
   const el = h => ({ modelId: h.modelId, localId: h.localId });
-  const par = (a, b, skarning = null) => ({ a: el(a), b: b && el(b), saknad: !b && ut.saknas > 0, formlost: !b && formlost, dist: null, namnA: '', namnB: '', skarning });
+  const par = (a, b, skarning = null) => ({ a: el(a), b: b && el(b), saknad: !b && ut.saknas > 0, formlost: !b && formlost, osaker: !b && !!ut.osaker, dist: null, namnA: '', namnB: '', skarning });
   if (hittade.length === 1) ut.par.push(par(hittade[0], null));
   else if (hittade.length === 2) ut.par.push(par(...hittade));
-  else if (hittade.length) {
-    const alla = [];
-    hittade.forEach((a, i) => hittade.slice(i + 1).forEach(b => alla.push({ a, b, d: Math.sqrt(iskrLadAvstand2([...a.lada.min.toArray(), ...a.lada.max.toArray()], 0, [...b.lada.min.toArray(), ...b.lada.max.toArray()], 0)) })));
-    alla.sort((x, y) => x.d - y.d);
-    // Några få element: alla par. Många: paren som ligger intill varandra.
-    const intill = alla.length <= 6 ? alla : alla.filter(x => x.d < 0.05).slice(0, ISKR_MAX_PAR);
-    for (const x of intill.length ? intill : alla.slice(0, 1)) ut.par.push(par(x.a, x.b, await iskrSkarning(x.a, x.b)));
-    const grad = p => p.skarning.typ === 'inuti' || p.skarning.djupt ? 0 : p.skarning.typ === 'skar' ? 1 : 2;
+  else if (hittade.length > IBCF_MAX_PAR_AV) {
+    // Så många att det inte går att veta vilka som hör ihop: alla visas, utan omdöme.
+    const lada = hittade.reduce((l, h) => l.union(h.lada), hittade[0].lada.clone());
+    ut.par.push({ ...par(hittade[0], null, { typ: 'halv', lada, mitt: lada.getCenter(new v.THREE.Vector3()) }), flera: hittade.map(el) });
+  } else if (hittade.length) {
+    // Alla par. De som går in i varandra först.
+    for (const [i, a] of hittade.entries()) for (const b of hittade.slice(i + 1)) ut.par.push(par(a, b, await iskrSkarning(a, b)));
+    const grad = p => p.skarning.typ === 'inuti' || p.skarning.djupt ? 0 : p.skarning.typ === 'skar' || p.skarning.oppen ? 1 : 2 + (p.skarning.hogst || 0);
     ut.par.sort((x, y) => grad(x) - grad(y));
   }
   ut.totalt = ut.par.length || post.delar.length;
-  // Vid fler än två element har appen valt vilka par som visas: säg det.
   if (post.delar.length > 2) ut.notis = [
     `BCF-filen anger ${post.delar.length} element.`,
     hittade.length < post.delar.length ? `${hittade.length} av dem kan visas.` : '',
-    post.delar.length > IBCF_MAX_DELAR ? `Bara de första ${IBCF_MAX_DELAR} har kontrollerats.` : '',
-    hittade.length < 2 ? '' : hittade.length * (hittade.length - 1) / 2 === ut.par.length ? 'Alla par visas, de som möts först.'
-      : ut.par[0].skarning.typ === 'nara' && ut.par.length === 1 ? 'Paret som är närmast varandra visas.' : `De ${ut.par.length} par som ligger intill varandra visas.`,
+    post.delar.length > IBCF_MAX_DELAR ? `Bara de första ${IBCF_MAX_DELAR} har slagits upp.` : '',
+    hittade.length > IBCF_MAX_PAR_AV || hittade.length < 2 ? '' : hittade.length === 2 ? '' : 'Alla par visas, de som går in i varandra först.',
   ].filter(Boolean).join(' ');
   if (_isf.varld === v && v.fm.list.size === antal) _ibcf.krockar.set(post.id, { antal, svar: ut });
   return ut;
@@ -410,7 +409,7 @@ async function ibcfBas() {
   for (let i = 0; i < alla.length; i += steg) {
     const post = alla[Math.floor(i)];
     const par = (await ibcfKrockar(null, post)).par[0];
-    if (!par) continue;
+    if (!par || par.flera) continue;
     const fil = ilmFiler(_isf.projektId).find(f => f.ifc.itemId === par.a.modelId);
     const s = await iskrPlats(par);
     if (fil && s) prov.push({ post, fil, s });
@@ -419,21 +418,22 @@ async function ibcfBas() {
   const grans = (prov.length < 3 ? 15 : 25) * Math.PI / 180;
   let bast = null;
   for (const [i, variant] of IBCF_VARIANTER.entries()) {
-    let ratt = 0, vinklar = 0;
+    let ratt = 0, vinklar = 0, ser = 0;
     for (const { post, fil, s } of prov) {
       const kamera = ibcfKamera(post, { variant, fil });
       if (!kamera) continue;
       // Är bara ett element känt räcker det att kameran ser någon del av det.
       const p = s.typ === 'halv' ? ibcfNarmastBlicken(s.lada, kamera) : s.mitt;
       const vinkel = ibcfVinkel(kamera, p), avstand = kamera.oga.distanceTo(p);
+      if (vinkel <= ibcfHalvVinkel(kamera)) ser++;
       if (vinkel <= grans && avstand < 300) { ratt++; vinklar += vinkel; }
     }
     if (!ratt) continue;
     const andel = ratt / prov.length, poang = andel * 10 - vinklar / ratt * 2 - i * 0.01;
-    if (!bast || poang > bast.poang) bast = { variant, andel, ratt, poang };
+    if (!bast || poang > bast.poang) bast = { variant, andel, ratt, ser, poang };
   }
   const godkand = bast && (prov.length < 3 ? bast.andel === 1 : bast.andel >= 0.6);
-  _ibcf.bas = { antal, provade: prov.length, ratt: bast?.ratt || 0, variant: godkand ? bast.variant : null, fil: prov[0]?.fil };
+  _ibcf.bas = { antal, provade: prov.length, ratt: bast?.ratt || 0, ser: bast?.ser || 0, variant: godkand ? bast.variant : null, fil: prov[0]?.fil };
   return godkand ? _ibcf.bas : null;
 }
 
@@ -471,7 +471,7 @@ async function ibcfKontrollera() {
   try {
     const v = _isf.varld, poster = [..._ibcf.poster.values()], n = f => poster.filter(f).length;
     const bas = await ibcfBas();
-    const lagen = { skar: 0, inuti: 0, nuddar: 0, isar: 0 }, hittade = [0, 0, 0];
+    const lagen = { skar: 0, inuti: 0, nuddar: 0, isar: 0, oklart: 0 }, hittade = [0, 0, 0];
     let medKamera = 0, serElementet = 0, elGuid = 0, elNummer = 0, elSaknas = 0, medSnitt = 0;
     for (const post of poster) {
       for (const d of post.delar) {
@@ -480,10 +480,10 @@ async function ibcfKontrollera() {
       }
       const par = (await ibcfKrockar(null, post)).par[0];
       if (_isf.varld !== v) return;
-      hittade[!par ? 0 : par.b ? 2 : 1]++;
+      hittade[!par ? 0 : par.b || par.flera ? 2 : 1]++;
       if (!par) continue;
       const s = await iskrPlats(par);
-      if (par.b) lagen[s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
+      if (par.b) lagen[(s.typ === 'skar' && s.djupt === null) || s.oppen ? 'oklart' : s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
       if (!post.kamera) continue;
       medKamera++;
       const plats = bas && await ibcfPlacera(post);
@@ -495,9 +495,9 @@ async function ibcfKontrollera() {
       `Ärenden med 0 element: ${n(p => !p.delar.length)}, 1 element: ${n(p => p.delar.length === 1)}, 2 element: ${n(p => p.delar.length === 2)}, fler: ${n(p => p.delar.length > 2)}.`,
       `Element i filen: ${poster.reduce((s, p) => s + p.delar.length, 0)}. Hittade med IfcGuid eller UniqueId: ${elGuid}, med Revits nummer: ${elNummer}, hittades inte: ${elSaknas}.`,
       `Ärenden där minst två element hittades: ${hittade[2]}, bara ett: ${hittade[1]}, inget: ${hittade[0]}.`,
-      `Av dem med två: går in i varandra ${lagen.skar + lagen.inuti}, nuddar ${lagen.nuddar}, går inte in i varandra ${lagen.isar}.`,
+      `Av dem med två: går in i varandra ${lagen.skar + lagen.inuti}, nuddar ${lagen.nuddar}, går inte in i varandra ${lagen.isar}, går inte att avgöra ${lagen.oklart}.`,
       `Med kamera: ${n(p => p.kamera)}. Med snitt: ${n(p => p.snitt.length)}. Med bild: ${n(p => p.bild)}.`,
-      `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (${_ibcf.bas.ratt} av ${_ibcf.bas.provade} provade kameror tittar på sitt element${bas && bas.provade < 3 ? ', för få för att vara säkert' : ''}).`,
+      `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (av ${_ibcf.bas.provade} provade kameror ser ${_ibcf.bas.ser} sitt element, ${_ibcf.bas.ratt} nära mitten av bilden${bas && bas.provade < 3 ? ', för få för att vara säkert' : ''}).`,
       `Kameran används i ${serElementet} av ${medKamera} ärenden med element, snittet i ${medSnitt}.`,
       `Modeller laddade: ${v.fm.list.size}.`,
     ].join('\n');

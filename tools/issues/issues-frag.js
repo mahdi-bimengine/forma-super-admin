@@ -892,7 +892,7 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
 
   if (!k) {
     isvSattStatus(plats?.baraVy ? 'Bara platsen visas, med ärendets kamera.' : plats ? (plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.')
-      : krock.formlost ? '' : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
+      : krock.formlost || krock.osaker ? '' : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
     if (!plats) { _isf.lage.set(arende.id, 'nej'); isvRitaRad(); }
     return;
   }
@@ -948,7 +948,9 @@ function isfArendetsKrockfiler(arende, lank) {
 }
 
 function isfStam(namn) {
-  return String(namn || '').replace(/\.[a-z0-9]{2,4}$/i, '').trim().toLowerCase();
+  // Utan sökväg och filändelse, och utan det som står efter ändelsen (" (v12)").
+  const fil = String(namn || '').split(/[\\/]/).pop().trim();
+  return fil.replace(/\.(rvt|ifc|ifczip|ifcxml|nwc|nwd|dwg|frag)(?![a-z0-9]).*$/i, '').replace(/\.[a-z0-9]{2,4}$/i, '').trim().toLowerCase();
 }
 
 const _isfStammar = new Map();   // fil → löfte om filnamnet utan ändelse, eller ''

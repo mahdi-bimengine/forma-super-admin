@@ -244,7 +244,7 @@ async function iskrRattFil(sida) {
     // En BCF säger inte vilken fil ett element hör till. Anger den ett IfcGuid som
     // inte finns kvar är elementet troligen borttaget: då räcker numret bara om
     // filen handlar om en enda modell.
-    return sida.guid ? null : () => true;
+    return () => !sida.guid;
   }
   return id => stammar.has(isfStam(_isf.laddade.get(id)?.namn));
 }
@@ -257,6 +257,7 @@ async function iskrHarForm(el) {
 
 async function iskrHitta(sida) {
   const v = _isf.varld;
+  sida.osaker = false;
   const guider = iskrGuider(sida);
   const modeller = [...v.fm.list.values()].sort((a, b) => (b.modelId === sida.lineage) - (a.modelId === sida.lineage));
   if (guider.length) {
@@ -269,15 +270,21 @@ async function iskrHitta(sida) {
   const revitId = iskrRevitId(sida.ext);
   if (!revitId) return null;
   const rattFil = await iskrRattFil(sida);
-  if (!rattFil) return null;
   const tag = new RegExp(`^${revitId}$`);
-  const traffar = [];
-  for (const m of modeller) {
-    const ids = await m.getItemsByQuery({ attributes: { queries: [{ name: /^Tag$/, value: tag }] } }).catch(() => []);
-    for (const id of ids) traffar.push({ modelId: m.modelId, localId: id, viaTag: true });
-    if (traffar.length > 1) return null;
-  }
-  return traffar[0] && rattFil(traffar[0].modelId) ? traffar[0] : null;
+  const sok = async modeller => {
+    const traffar = [];
+    for (const m of modeller) {
+      const ids = await m.getItemsByQuery({ attributes: { queries: [{ name: /^Tag$/, value: tag }] } }).catch(() => []);
+      for (const id of ids) traffar.push({ modelId: m.modelId, localId: id, viaTag: true });
+      if (traffar.length > 1) break;
+    }
+    return traffar;
+  };
+  const traffar = await sok(modeller.filter(m => rattFil(m.modelId)));
+  if (traffar.length === 1) return traffar[0];
+  // Numret finns, men det går inte att veta att det är ärendets element: kortet säger det.
+  sida.osaker = traffar.length > 1 || (await sok(modeller.filter(m => !rattFil(m.modelId)))).length > 0;
+  return null;
 }
 
 // Vilken IFC-fil en Revit-fils element ligger i går bara att veta när ett element
@@ -319,34 +326,42 @@ async function iskrTrianglar(el, lada = null) {
 }
 
 // Linjerna där två elements ytor möts. Svar:
-//   { typ: 'skar',  linjer, lada, mitt, djupt }  ytorna möts. djupt = elementen går in
-//                                          i varandra, annars nuddar de bara
+//   { typ: 'skar',  linjer, lada, mitt, djupt }  ytorna möts. djupt: true = går in i
+//                                          varandra, false = nuddar bara, null = går
+//                                          inte att avgöra
 //   { typ: 'inuti', lada, mitt }           det ena ligger helt inne i det andra
-//   { typ: 'nara',  lada, mitt, avstand }  de rör inte varandra
+//   { typ: 'nara',  lada, mitt, avstand }  de rör inte varandra. oppen = det ena ligger
+//                                          inne i en öppen yta utan tjocklek
 async function iskrSkarning(a, b) {
   const v = _isf.varld;
   const T = v.THREE;
   const [la, lb] = await Promise.all([a, b].map(e => v.fm.list.get(e.modelId).getMergedBox([e.localId])));
   const gemensam = la.clone().intersect(lb);
+  let oppen = false;
   if (!gemensam.isEmpty()) {
     const sok = gemensam.clone().expandByScalar(0.001);
     const [ta, tb] = await Promise.all([iskrTrianglar(a, sok), iskrTrianglar(b, sok)]);
-    const linjer = iskrTriSkarning(ta.tri, tb.tri);
+    const andas = iskrAndas();
+    const linjer = await iskrTriSkarning(ta.tri, tb.tri, andas);
+    const [ha, hb] = await Promise.all([iskrTrianglar(a), iskrTrianglar(b)]);
     if (linjer.length) {
       const lada = new T.Box3().setFromArray(linjer);
-      const djupt = iskrGenom(linjer) || iskrDelarVolym(ta, tb, linjer, ...await Promise.all([iskrTrianglar(a), iskrTrianglar(b)]));
-      if (djupt) return { typ: 'skar', linjer, lada, mitt: lada.getCenter(new T.Vector3()), djupt };
-      // Nuddar de bara kan en annan kropp i elementet ändå ligga helt inne i det andra.
-      const inne = await iskrInuti(a, b) || await iskrInuti(b, a);
-      if (inne) return { typ: 'inuti', lada: inne, mitt: inne.getCenter(new T.Vector3()) };
+      let djupt = iskrGenom(linjer) || await iskrDelarVolym(ta, tb, linjer, ha, hb, gemensam, andas);
+      if (djupt !== true) {
+        // Nuddar de bara kan en annan kropp i elementet ändå ligga helt inne i det andra.
+        const inne = await iskrInuti(ha, hb, andas) || await iskrInuti(hb, ha, andas);
+        if (inne?.lada) return { typ: 'inuti', lada: inne.lada, mitt: inne.lada.getCenter(new T.Vector3()) };
+        if (inne) djupt = null;
+      }
       return { typ: 'skar', linjer, lada, mitt: lada.getCenter(new T.Vector3()), djupt };
     }
-    const inne = await iskrInuti(a, b) || await iskrInuti(b, a);
-    if (inne) return { typ: 'inuti', lada: inne, mitt: inne.getCenter(new T.Vector3()) };
+    const inne = await iskrInuti(ha, hb, andas) || await iskrInuti(hb, ha, andas);
+    if (inne?.lada) return { typ: 'inuti', lada: inne.lada, mitt: inne.lada.getCenter(new T.Vector3()) };
+    oppen = !!inne;
   }
   const n = await iskrNarmast(a, b, la, lb);
   const lada = new T.Box3().setFromPoints([n.pa, n.pb]);
-  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: n.avstand, hogst: Math.sqrt(n.d2) };
+  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: n.avstand, hogst: Math.sqrt(n.d2), oppen };
 }
 
 // ── Går de in i varandra, eller nuddar de bara? ───────────────────────────────
@@ -356,8 +371,19 @@ async function iskrSkarning(a, b) {
 //                   fortsätter minst så långt på var sida om varandra. Fångar också
 //                   ett rör rakt genom en tunn plåt.
 //   iskrDelarVolym  en kula med diametern ISKR_DJUP_M ryms inne i båda elementen.
-//                   Fångar dubbletter, delar i liv med varandra och täta nät.
+//                   Fångar dubbletter, delar i liv med varandra och täta nät. Är
+//                   godset tunnare än så ska de dela hela dess tjocklek (iskrTunt).
 const ISKR_DJUP_M = 0.002;
+
+// Långa beräkningar släpper fram sidan med jämna mellanrum: await andas() ofta.
+function iskrAndas() {
+  let senast = performance.now();
+  return async () => {
+    if (performance.now() - senast < ISKR_PAUS_MS) return;
+    await new Promise(r => setTimeout(r, 0));
+    senast = performance.now();
+  };
+}
 
 function iskrGenom(linjer) {
   // Bitarna som hänger ihop: ändar i samma ruta, i två förskjutna rutnät.
@@ -380,38 +406,166 @@ function iskrGenom(linjer) {
   return lador.some(b => Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) >= ISKR_DJUP_M);
 }
 
-const ISKR_KULOR = 4000;   // så många lägen provas som mest
+const ISKR_KULOR  = 4000;   // så många lägen provas som mest
+const ISKR_MAX_VOLYM_MS = 3000;   // sedan sägs det att det inte går att avgöra
 
-// ta och tb är trianglarna där lådorna möts, ha och hb hela elementen.
-function iskrDelarVolym(ta, tb, linjer, ha, hb) {
-  const r = ISKR_DJUP_M / 2, T = _isf.varld.THREE;
-  const A = iskrTrad(ha.tri), B = iskrTrad(hb.tri);
-  const prova = p => iskrFrittFran(p, ha.tri, A, r * 0.98) && iskrFrittFran(p, hb.tri, B, r * 0.98) && iskrInneI(p, ha) && iskrInneI(p, hb);
-  const q = [new T.Vector3(), new T.Vector3(), new T.Vector3()], n = new T.Vector3(), m = new T.Vector3(), p = new T.Vector3();
-  // Strax innanför ytorna: mitt på trianglarna och nära deras hörn.
+// true, false eller null (går inte att avgöra). ta och tb är trianglarna där
+// lådorna möts (gemensam), ha och hb hela elementen.
+async function iskrDelarVolym(ta, tb, linjer, ha, hb, gemensam, andas) {
+  const r = ISKR_DJUP_M / 2, T = _isf.varld.THREE, start = performance.now();
+  const A = iskrTradFor(ha);
+  await andas();
+  const B = iskrTradFor(hb);
+  await andas();
+  let osaker = false;
+  // Punkt i båda? En öppen yta har inget inre: då blir svaret osäkert.
+  const iBada = p => {
+    const a = iskrInneI(p, ha);
+    if (a === false) return false;
+    const b = iskrInneI(p, hb);
+    if (b === false) return false;
+    if (a && b) return true;
+    osaker = true;
+    return false;
+  };
+  const kula = p => iskrFrittFran(p, ha.tri, A, r * 0.98) && iskrFrittFran(p, hb.tri, B, r * 0.98) && iBada(p);
+  const n = new T.Vector3(), m = new T.Vector3(), p = new T.Vector3();
+  const tunna = [];   // [punkt på en yta, ytans normal]: provas sist
+  // Strax innanför ytorna: mitt på trianglarna och nära deras hörn. Bara den del av
+  // triangeln som ligger där elementen kan mötas.
   for (const { tri } of [ta, tb]) {
     const antal = tri.length / 9, steg = Math.max(1, Math.ceil(antal / (ISKR_KULOR / 16)));
     for (let i = 0; i < antal; i += steg) {
-      for (let k = 0; k < 3; k++) q[k].fromArray(tri, i * 9 + k * 3);
-      m.copy(q[0]).add(q[1]).add(q[2]).divideScalar(3);
-      n.copy(q[1]).sub(q[0]).cross(p.copy(q[2]).sub(q[0])).normalize();
-      if (!n.lengthSq()) continue;
+      await andas();
+      if (performance.now() - start > ISKR_MAX_VOLYM_MS) return null;
+      if (!iskrNormal(tri, i * 9, n)) continue;
+      const q = iskrKlipp(tri, i * 9, gemensam);
+      if (!q.length) continue;
+      m.set(0, 0, 0);
+      for (const h of q) m.addScaledVector(h, 1 / q.length);
+      tunna.push([m.clone(), n.clone()]);
       for (const h of [null, ...q]) for (const tecken of [-1, 1]) {
         p.copy(m);
         if (h) p.lerp(h, Math.max(0, 1 - 4 * r / Math.max(m.distanceTo(h), 4 * r)));
-        if (prova(p.addScaledVector(n, tecken * r))) return true;
+        if (kula(p.addScaledVector(n, tecken * r))) return true;
       }
     }
   }
   // Runt linjerna där ytorna möts.
   const bitar = linjer.length / 6, hopp = Math.max(1, Math.ceil(bitar / (ISKR_KULOR / 26)));
+  const u = new T.Vector3(), w = new T.Vector3();
   for (let i = 0; i < bitar; i += hopp) {
+    await andas();
+    if (performance.now() - start > ISKR_MAX_VOLYM_MS) return null;
     m.fromArray(linjer, i * 6).add(p.fromArray(linjer, i * 6 + 3)).multiplyScalar(0.5);
     for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
-      if ((x || y || z) && prova(p.set(x, y, z).multiplyScalar(r * 1.5).add(m))) return true;
+      if ((x || y || z) && kula(p.set(x, y, z).multiplyScalar(r * 1.5).add(m))) return true;
+    }
+    // Bredvid linjen, på båda ytorna.
+    u.fromArray(linjer, i * 6 + 3).sub(p.fromArray(linjer, i * 6)).normalize();
+    for (const [tri, j] of [[ta.tri, linjer.ytor[i * 2]], [tb.tri, linjer.ytor[i * 2 + 1]]]) {
+      if (!iskrNormal(tri, j, n)) continue;
+      w.copy(n).cross(u);
+      for (const tecken of [-1, 1]) tunna.push([m.clone().addScaledVector(w, tecken * r * 1.5), n.clone()]);
     }
   }
+  for (const [q, nn] of tunna) {
+    await andas();
+    if (performance.now() - start > ISKR_MAX_VOLYM_MS) return null;
+    if (iskrTunt(q, nn, ha, hb, iBada)) return true;
+  }
+  return osaker ? null : false;
+}
+
+// Tunt gods som ligger i det andra elementet: från ytan och inåt delar de minst 90 %
+// av den tunnastes tjocklek, och det gäller på en rund fläck med diametern ISKR_DJUP_M.
+function iskrTunt(yta, n, ha, hb, iBada) {
+  const T = _isf.varld.THREE, p = new T.Vector3(), bak = n.clone().negate();
+  for (const tecken of [-1, 1]) {
+    p.copy(yta).addScaledVector(n, tecken * 1e-4);
+    if (!iBada(p)) continue;
+    const [a1, a2, b1, b2] = [[ha, n], [ha, bak], [hb, n], [hb, bak]].map(([h, d]) => iskrTillYta(p, d, h));
+    const tunnast = Math.min(a1 + a2, b1 + b2), fram = Math.min(a1, b1), bakat = Math.min(a2, b2);
+    if (!(tunnast < ISKR_DJUP_M * 1.05) || tunnast < 2e-4 || fram + bakat < tunnast * 0.9) continue;
+    p.addScaledVector(n, (fram - bakat) / 2);
+    const u = new T.Vector3(Math.abs(n.x) < 0.6 ? 1 : 0, Math.abs(n.x) < 0.6 ? 0 : 1, 0).cross(n).normalize(), w = n.clone().cross(u);
+    let hel = true;
+    for (let k = 0; k < 8 && hel; k++) {
+      const v = k * Math.PI / 4, l = ISKR_DJUP_M / 2;
+      hel = iBada(p.clone().addScaledVector(u, Math.cos(v) * l).addScaledVector(w, Math.sin(v) * l));
+    }
+    if (hel) return true;
+  }
   return false;
+}
+
+// Triangelns normal i n. false om triangeln saknar yta.
+function iskrNormal(t, i, n) {
+  const ax = t[i + 3] - t[i], ay = t[i + 4] - t[i + 1], az = t[i + 5] - t[i + 2];
+  const bx = t[i + 6] - t[i], by = t[i + 7] - t[i + 1], bz = t[i + 8] - t[i + 2];
+  n.set(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+  const l = n.length();
+  if (l < 1e-12) return false;
+  n.multiplyScalar(1 / l);
+  return true;
+}
+
+// Hörnen på den del av triangeln som ligger i lådan (vidgad 1 mm).
+function iskrKlipp(tri, i, lada) {
+  const T = _isf.varld.THREE;
+  let q = [0, 3, 6].map(o => new T.Vector3().fromArray(tri, i + o));
+  for (const k of ['x', 'y', 'z']) for (const [grans, t] of [[lada.min[k] - 0.001, 1], [lada.max[k] + 0.001, -1]]) {
+    const ny = [];
+    q.forEach((a, j) => {
+      const b = q[(j + 1) % q.length], da = (a[k] - grans) * t, db = (b[k] - grans) * t;
+      if (da >= 0) ny.push(a);
+      if (da >= 0 !== db >= 0) ny.push(a.clone().lerp(b, da / (da - db)));
+    });
+    q = ny;
+  }
+  return q;
+}
+
+function iskrTradFor(h) { return h.trad ||= iskrTrad(h.tri); }
+
+// Varje gång strålen från p går genom elementet: traff(avstånd, var triangeln börjar i tri).
+function iskrStrale(p, d, h, traff) {
+  const { tri } = h, trad = iskrTradFor(h), stack = trad.rot ? [trad.rot] : [];
+  const o = [p.x, p.y, p.z], r = [d.x, d.y, d.z];
+  while (stack.length) {
+    const nod = stack.pop(), b = nod.b;
+    let t0 = 0, t1 = Infinity;
+    for (let k = 0; k < 3 && t0 <= t1; k++) {
+      if (Math.abs(r[k]) < 1e-12) { if (o[k] < b[k] - 1e-9 || o[k] > b[k + 3] + 1e-9) t1 = -1; continue; }
+      const x = (b[k] - 1e-9 - o[k]) / r[k], y = (b[k + 3] + 1e-9 - o[k]) / r[k];
+      t0 = Math.max(t0, Math.min(x, y));
+      t1 = Math.min(t1, Math.max(x, y));
+    }
+    if (t0 > t1) continue;
+    if (nod.v) { stack.push(nod.v, nod.h); continue; }
+    for (let m = nod.fran; m < nod.till; m++) {
+      const i = trad.ordning[m] * 9;
+      const ax = tri[i + 3] - tri[i], ay = tri[i + 4] - tri[i + 1], az = tri[i + 5] - tri[i + 2];
+      const bx = tri[i + 6] - tri[i], by = tri[i + 7] - tri[i + 1], bz = tri[i + 8] - tri[i + 2];
+      const px = r[1] * bz - r[2] * by, py = r[2] * bx - r[0] * bz, pz = r[0] * by - r[1] * bx;
+      const det = ax * px + ay * py + az * pz;
+      if (Math.abs(det) < 1e-18) continue;
+      const sx = o[0] - tri[i], sy = o[1] - tri[i + 1], sz = o[2] - tri[i + 2];
+      const u = (sx * px + sy * py + sz * pz) / det;
+      if (u < 0 || u > 1) continue;
+      const qx = sy * az - sz * ay, qy = sz * ax - sx * az, qz = sx * ay - sy * ax;
+      const v = (r[0] * qx + r[1] * qy + r[2] * qz) / det;
+      if (v < 0 || u + v > 1) continue;
+      const t = (bx * qx + by * qy + bz * qz) / det;
+      if (t >= 0) traff(t, i);
+    }
+  }
+}
+
+function iskrTillYta(p, d, h) {
+  let narmast = Infinity;
+  iskrStrale(p, d, h, t => { if (t < narmast) narmast = t; });
+  return narmast;
 }
 
 // Är det minst r från punkten till närmaste yta?
@@ -433,40 +587,84 @@ function iskrFrittFran(p, tri, trad, r) {
 
 // Ligger punkten inne i någon av elementets kroppar? En stråle inifrån går ut genom
 // ytan ett udda antal gånger. Tre strålar får rösta, om en råkar träffa en kant.
-function iskrInneI(p, { tri, kroppar }) {
-  const T = _isf.varld.THREE;
-  const q = [new T.Vector3(), new T.Vector3(), new T.Vector3()], traff = new T.Vector3();
-  const stralar = [[0.5773, 0.5871, 0.5674], [-0.31, 0.83, 0.4637], [0.72, -0.2113, -0.661]].map(r => new T.Ray(p, new T.Vector3(...r).normalize()));
-  return kroppar.some((fran, k) => {
-    const till = kroppar[k + 1] ?? tri.length, antal = [0, 0, 0];
-    for (let i = fran; i < till; i += 9) {
-      q[0].fromArray(tri, i); q[1].fromArray(tri, i + 3); q[2].fromArray(tri, i + 6);
-      stralar.forEach((s, n) => { if (s.intersectTriangle(q[0], q[1], q[2], false, traff)) antal[n]++; });
-    }
-    return antal.filter(x => x % 2).length >= 2;
-  });
+// true, false eller null (bara innanför en öppen yta, som inte har något inre).
+const ISKR_STRALAR = [[0.5773, 0.5871, 0.5674], [-0.31, 0.83, 0.4637], [0.72, -0.2113, -0.661]];
+
+function iskrInneI(p, h) {
+  const T = _isf.varld.THREE, { kroppar } = h, d = new T.Vector3();
+  h.udda ||= kroppar.map(() => [0, 0, 0]);
+  for (const x of h.udda) x.fill(0);
+  ISKR_STRALAR.forEach((r, n) => iskrStrale(p, d.set(...r).normalize(), h, (t, i) => {
+    let lag = 0, hog = kroppar.length - 1;   // kroppen som triangeln hör till
+    while (lag < hog) { const x = (lag + hog + 1) >> 1; if (kroppar[x] <= i) lag = x; else hog = x - 1; }
+    h.udda[lag][n] ^= 1;
+  }));
+  let svar = false;
+  h.udda.forEach((x, k) => { if (svar !== true && x[0] + x[1] + x[2] >= 2) svar = iskrOppen(h, k) ? null : true; });
+  return svar;
+}
+
+// Hörnens nummer i en kropp: hörn på samma plats (0,1 mm) får samma nummer.
+function iskrHorn({ tri, kroppar }, k) {
+  const fran = kroppar[k], till = kroppar[k + 1] ?? tri.length, nr = new Map(), ut = new Int32Array((till - fran) / 3);
+  for (let i = 0; i < ut.length; i++) {
+    const j = fran + i * 3, n = `${Math.round(tri[j] * 1e4)},${Math.round(tri[j + 1] * 1e4)},${Math.round(tri[j + 2] * 1e4)}`;
+    let x = nr.get(n);
+    if (x === undefined) nr.set(n, x = nr.size);
+    ut[i] = x;
+  }
+  return ut;
+}
+
+// Är kroppen en öppen yta, till exempel ett rör utan ändar och utan tjocklek? I en
+// sluten kropp har varje kant en yta på var sida. En kant som delas av flera kortare
+// kanter räknas som sluten.
+const ISKR_OPPEN_M = 0.01;   // så långa öppna kanter får en sluten kropp ha
+
+function iskrOppen(h, k) {
+  h.oppna ||= [];
+  if (h.oppna[k] !== undefined) return h.oppna[k];
+  const { tri } = h, fran = h.kroppar[k], horn = iskrHorn(h, k), kanter = new Map();
+  for (let i = 0; i < horn.length; i++) {
+    const j = i % 3 === 2 ? i - 2 : i + 1, a = Math.min(horn[i], horn[j]), b = Math.max(horn[i], horn[j]);
+    if (a === b) continue;
+    const n = a * horn.length + b;
+    if (kanter.has(n)) kanter.delete(n); else kanter.set(n, [fran + i * 3, fran + j * 3]);
+  }
+  const lista = [...kanter.values()], steg = Math.max(1, Math.ceil(lista.length / 300));
+  let langd = 0;
+  for (let x = 0; x < lista.length; x += steg) {
+    const [a, b] = lista[x], m = [0, 1, 2].map(o => (tri[a + o] + tri[b + o]) / 2);
+    const tackt = lista.some(([c, d], y) => {
+      if (y === x) return false;
+      const e = [0, 1, 2].map(o => tri[d + o] - tri[c + o]), f = [0, 1, 2].map(o => m[o] - tri[c + o]);
+      const t = Math.max(0, Math.min(1, (e[0] * f[0] + e[1] * f[1] + e[2] * f[2]) / (e[0] ** 2 + e[1] ** 2 + e[2] ** 2)));
+      return Math.hypot(f[0] - e[0] * t, f[1] - e[1] * t, f[2] - e[2] * t) < 2e-4;
+    });
+    if (!tackt) langd += Math.hypot(tri[a] - tri[b], tri[a + 1] - tri[b + 1], tri[a + 2] - tri[b + 2]) * steg;
+  }
+  return h.oppna[k] = langd > ISKR_OPPEN_M;
 }
 
 // Elementets lösa skal (delar som inte hänger ihop): en triangel ur varje och dess låda.
-function iskrSkal({ tri, kroppar }) {
-  const T = _isf.varld.THREE, ut = [], p = new T.Vector3();
-  kroppar.forEach((fran, k) => {
-    const till = kroppar[k + 1] ?? tri.length, rot = new Map();
-    const hitta = x => { while (rot.get(x) !== x) { rot.set(x, rot.get(rot.get(x))); x = rot.get(x); } return x; };
-    const nyckel = i => `${Math.round(tri[i] * 1e4)},${Math.round(tri[i + 1] * 1e4)},${Math.round(tri[i + 2] * 1e4)}`;
-    for (let i = fran; i < till; i += 9) {
-      const n = [0, 3, 6].map(o => nyckel(i + o));
-      for (const x of n) if (!rot.has(x)) rot.set(x, x);
-      rot.set(hitta(n[1]), hitta(n[0]));
-      rot.set(hitta(n[2]), hitta(n[0]));
+async function iskrSkal(h, andas) {
+  const T = _isf.varld.THREE, { tri, kroppar } = h, ut = [], p = new T.Vector3();
+  for (let k = 0; k < kroppar.length; k++) {
+    await andas();
+    const horn = iskrHorn(h, k), rot = Int32Array.from(horn, (_, i) => i);
+    const hitta = x => { while (rot[x] !== x) { rot[x] = rot[rot[x]]; x = rot[x]; } return x; };
+    for (let i = 0; i < horn.length; i += 3) {
+      rot[hitta(horn[i + 1])] = hitta(horn[i]);
+      rot[hitta(horn[i + 2])] = hitta(horn[i]);
     }
+    await andas();
     const per = new Map();
-    for (let i = fran; i < till; i += 9) {
-      const r = hitta(nyckel(i));
-      if (!per.has(r)) { per.set(r, { i, lada: new T.Box3() }); ut.push(per.get(r)); }
-      for (const o of [0, 3, 6]) per.get(r).lada.expandByPoint(p.fromArray(tri, i + o));
+    for (let i = 0; i < horn.length; i += 3) {
+      const r = hitta(horn[i]), j = kroppar[k] + i * 3;
+      if (!per.has(r)) { per.set(r, { i: j, lada: new T.Box3() }); ut.push(per.get(r)); }
+      for (const o of [0, 3, 6]) per.get(r).lada.expandByPoint(p.fromArray(tri, j + o));
     }
-  });
+  }
   return ut;
 }
 
@@ -592,25 +790,31 @@ function iskrStrackor(p1, q1, p2, q2, p, q) {
   q.copy(p2).addScaledVector(d2, t);
 }
 
-// Ligger a inne i b? En stråle från en punkt på a korsar b:s ytor ett udda antal gånger.
-async function iskrInuti(a, b) {
-  const T = _isf.varld.THREE;
-  const [ta, tb] = await Promise.all([iskrTrianglar(a), iskrTrianglar(b)]);
-  for (const { i, lada } of iskrSkal(ta)) {
-    if (!tb.lada.clone().expandByScalar(1e-4).containsBox(lada)) continue;
+// Ligger något av a:s skal inne i b? { lada } = ja, { oppen: true } = bara innanför en
+// öppen yta, null = nej.
+async function iskrInuti(ta, tb, andas) {
+  const T = _isf.varld.THREE, runt = tb.lada.clone().expandByScalar(1e-4);
+  if (!runt.intersectsBox(ta.lada)) return null;
+  let oppen = false;
+  for (const { i, lada } of await iskrSkal(ta, andas)) {
+    if (!runt.containsBox(lada)) continue;
+    await andas();
     const p = new T.Vector3();
     for (const o of [0, 3, 6]) p.add(new T.Vector3().fromArray(ta.tri, i + o));
-    if (iskrInneI(p.divideScalar(3), tb)) return lada;
+    const inne = iskrInneI(p.divideScalar(3), tb);
+    if (inne) return { lada };
+    if (inne === null) oppen = true;
   }
-  return null;
+  return oppen ? { oppen } : null;
 }
 
 // Skärningslinjerna mellan två triangelmängder: [x1,y1,z1, x2,y2,z2, …].
 // Två trianglar skär varandra längs den sträcka där deras kanter går genom den
 // andra triangeln. Trianglar i samma plan (ytor som bara ligger an) räknas inte.
-function iskrTriSkarning(A, B) {
+async function iskrTriSkarning(A, B, andas = iskrAndas()) {
   const ut = [];
   ut.genom = [];   // var i ut linjerna börjar där ytorna korsar varandra rejält (iskrGenom)
+  ut.ytor = [];    // per linje: var i A och B de två trianglarna börjar
   const { rot, lador, ordning } = iskrTrad(B);
   if (!rot) return ut;
   const lada = [0, 0, 0, 0, 0, 0], punkter = [], stack = [];
@@ -620,6 +824,7 @@ function iskrTriSkarning(A, B) {
       lada[k] = Math.min(A[i + k], A[i + 3 + k], A[i + 6 + k]);
       lada[k + 3] = Math.max(A[i + k], A[i + 3 + k], A[i + 6 + k]);
     }
+    if (!(i % 576)) await andas();
     stack.push(rot);
     while (stack.length) {
       const nod = stack.pop();
@@ -641,7 +846,7 @@ function iskrTriSkarning(A, B) {
           if (d > bast) { bast = d; p0 = m; p1 = n; }
         }
         if (p0 >= 0 && Math.min(iskrBadaSidor(A, i, B, j * 9), iskrBadaSidor(B, j * 9, A, i)) >= ISKR_DJUP_M) ut.genom.push(ut.length);
-        if (p0 >= 0) ut.push(punkter[p0], punkter[p0 + 1], punkter[p0 + 2], punkter[p1], punkter[p1 + 1], punkter[p1 + 2]);
+        if (p0 >= 0) { ut.push(punkter[p0], punkter[p0 + 1], punkter[p0 + 2], punkter[p1], punkter[p1 + 1], punkter[p1 + 2]); ut.ytor.push(i, j * 9); }
       }
     }
   }
@@ -698,11 +903,11 @@ async function iskrKrockar(arende, lank, plats) {
     ut.totalt = svar.totalt;
     for (const p of svar.par) {
       let [a, b] = await Promise.all([iskrHitta(p.v), iskrHitta(p.h)]);
-      if (!a && !b) { ut.saknas++; continue; }
+      if (!a && !b) { ut.saknas++; if (p.v.osaker || p.h.osaker) ut.osaker = true; continue; }
       const formlost = (a && !await iskrHarForm(a)) || (b && !await iskrHarForm(b));
       if (formlost) { if (a && !await iskrHarForm(a)) a = null; if (b && !await iskrHarForm(b)) b = null; }
       if (!a && !b) { ut.saknas++; ut.formlost = true; continue; }
-      ut.par.push({ a, b, dist: p.dist, namnA: p.v.namn, namnB: p.h.namn, filA: p.v.lineage, filB: p.h.lineage, formlost, skarning: null });
+      ut.par.push({ a, b, dist: p.dist, namnA: p.v.namn, namnB: p.h.namn, filA: p.v.lineage, filB: p.h.lineage, formlost, osaker: !!(p.v.osaker || p.h.osaker), skarning: null });
     }
     if (ut.par.length) ut.kalla = 'mc';
   } catch (err) {

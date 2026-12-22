@@ -54,8 +54,11 @@ whether the browser may fetch them come from Autodesk's documentation.
 - **"Still overlap" or "touch":** the elements overlap when the surfaces cross by at
   least 2 mm (`ISKR_DJUP_M`) or a 2 mm ball fits inside both. Independent of how the
   elements are rotated. Less than that is shown as touching.
-- With more than two elements in a BCF issue the card says how many the file names and
-  which pairs are shown.
+  Material thinner than 2 mm overlaps when it shares at least 90 % of its thickness.
+  An open surface without thickness has no inside, and a calculation over 3 s stops:
+  both give "cannot be decided".
+- A BCF issue with 3 to 6 elements shows every pair. With more than 6 all elements are
+  shown without a verdict: which ones belong together is not known.
 
 **Not tested against a real BCF export from ACC.** Autodesk documents that it holds
 comments, pictures, selected elements and the camera, for RVT and IFC models, but
