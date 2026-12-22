@@ -144,7 +144,7 @@ async function iskvVisa(krock, nr = 0) {
   await iskvLager(par, plats);
   if (min !== _iskvNr) return null;
   iskvRitaKort();
-  iskvLasNamn(par);
+  iskvLasNamn(par).catch(() => {});   // visaren kan ha stängts
   return plats;
 }
 
@@ -205,7 +205,9 @@ async function iskvLasNamn(par) {
     const [d] = await _isf.varld.fm.list.get(e.modelId).getItemsData([e.localId], { attributesDefault: true }).catch(() => []);
     return { namn: d?.Name?.value || '', klass: d?._category?.value || '', fil: _isf.laddade.get(e.modelId)?.namn || '' };
   };
+  const v = _isf.varld;
   par.namn = await Promise.all([las(par.a), las(par.b)]);
+  if (_isf.varld !== v) return;
   iskvRitaKort();
 }
 
@@ -244,7 +246,7 @@ function iskvRitaKort() {
   const gomd = [par.a, par.b].some(e => e && _isf.dolda.has(e.modelId));
   const lage = gomd ? 'En av modellerna är dold i listan Modeller, så bara elementets kanter syns.'
     : !s ? '' : s.typ === 'skar' ? 'Den gula linjen visar var ytorna möts.' : s.typ === 'inuti' ? 'Det ena elementet ligger helt inne i det andra.'
-    : s.typ === 'nara' ? (s.avstand === null ? 'Elementen rör inte varandra i den här versionen.'
+    : s.typ === 'nara' ? (s.avstand === null ? `Elementen rör inte varandra i den här versionen. Avstånd högst ${cm(s.hogst)}.`
       : s.avstand < 0.0005 ? 'Elementen nuddar varandra i den här versionen, men går inte in i varandra.'
       : `Elementen rör inte varandra i den här versionen. Avstånd ${cm(s.avstand)}.`)
     : _isf.laddar ? 'Letar efter det andra elementet medan modellerna laddas…' : 'Bara det ena elementet finns i den lätta modellen.';
@@ -280,7 +282,7 @@ function iskvRitaKort() {
 }
 
 function iskvForsokIgen() {
-  _iskr.vila = null;
+  if (_isv.aktiv) _iskr.vila.delete(_isv.aktiv.projektId);
   if (_isv.aktiv) isfGaTillArende(_isv.aktiv, _isv.lank, false, true);
 }
 

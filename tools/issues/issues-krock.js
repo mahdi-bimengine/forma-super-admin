@@ -28,7 +28,7 @@ const _iskr = {
   element: new Map(),   // "projekt|version-urn|id" → { guid, ext, namn } eller null
   katalog: new Map(),   // "projekt|version-urn" → löfte om { indexId, karta }
   par:     new Map(),   // ärende-id → löfte: { par: [...], fel } (iskrPar)
-  vila:    null,        // { till, fel }: Autodesk nekade nyss, fråga inte igen förrän då
+  vila:    new Map(),   // projekt-id → { till, fel }: Autodesk nekade nyss, fråga inte igen förrän då
 };
 
 const ISKR_MAX_PAR      = 60;     // så många krockar per ärende slås upp
@@ -181,7 +181,8 @@ function iskrRadGuid(r) {
 // { lineage, guid, ext, namn }. Tomt om ärendet inte hör till någon clashgrupp.
 function iskrPar(pid, arendeId, nal) {
   if (!_iskr.par.has(arendeId)) {
-    if (_iskr.vila?.till > Date.now()) return Promise.reject(new Error(_iskr.vila.fel));
+    const vila = _iskr.vila.get(pid);
+    if (vila?.till > Date.now()) return Promise.reject(new Error(vila.fel));
     const lofte = (async () => {
       const grupper = (await iskrGrupper(pid)).get(arendeId) || [];
       const ut = [];
@@ -201,7 +202,7 @@ function iskrPar(pid, arendeId, nal) {
     lofte.catch(err => {
       _iskr.par.delete(arendeId);
       const fel = String(err.message || err);
-      if (/\b(403|429)\b/.test(fel)) _iskr.vila = { till: Date.now() + ISKR_VILA_MS, fel };
+      if (/\b(403|429)\b/.test(fel)) _iskr.vila.set(pid, { till: Date.now() + ISKR_VILA_MS, fel });
     });
     _iskr.par.set(arendeId, lofte);
   }
@@ -304,12 +305,57 @@ async function iskrSkarning(a, b) {
   }
   const n = await iskrNarmast(a, b, la, lb);
   const lada = new T.Box3().setFromPoints([n.pa, n.pb]);
-  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: n.avstand };
+  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: n.avstand, hogst: Math.sqrt(n.d2) };
 }
 
-// Kortaste avståndet mellan två elements ytor, och punkterna där. Är elementen för
-// stora för att räknas igenom blir avstand null (platsen är då ungefärlig).
-const ISKR_MAX_NARA = 2e7;
+// ── Trianglar i ett träd ──────────────────────────────────────────────────────
+// Trianglarnas lådor delas på mitten om och om igen. Då behöver varje triangel
+// bara jämföras med dem som ligger nära, även när elementen har tusentals.
+
+function iskrTrad(tri) {
+  const n = tri.length / 9;
+  const lador = new Float64Array(n * 6), ordning = Int32Array.from({ length: n }, (_, i) => i);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) {
+    const x = tri[i * 9 + k], y = tri[i * 9 + 3 + k], z = tri[i * 9 + 6 + k];
+    lador[i * 6 + k] = Math.min(x, y, z);
+    lador[i * 6 + 3 + k] = Math.max(x, y, z);
+  }
+  const bygg = (fran, till) => {
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let i = fran; i < till; i++) for (let k = 0; k < 3; k++) {
+      const l = ordning[i] * 6 + k;
+      if (lador[l] < b[k]) b[k] = lador[l];
+      if (lador[l + 3] > b[k + 3]) b[k + 3] = lador[l + 3];
+    }
+    const nod = { b, fran, till, v: null, h: null };
+    if (till - fran > 4) {
+      const s = [b[3] - b[0], b[4] - b[1], b[5] - b[2]], k = s.indexOf(Math.max(...s));
+      ordning.subarray(fran, till).sort((x, y) => lador[x * 6 + k] + lador[x * 6 + 3 + k] - lador[y * 6 + k] - lador[y * 6 + 3 + k]);
+      const mitt = (fran + till) >> 1;
+      nod.v = bygg(fran, mitt);
+      nod.h = bygg(mitt, till);
+    }
+    return nod;
+  };
+  return { rot: n ? bygg(0, n) : null, lador, ordning };
+}
+
+// Kvadraten på avståndet mellan två lådor [minx, miny, minz, maxx, maxy, maxz],
+// som börjar på plats i och j i sina listor.
+function iskrLadAvstand2(A, i, B, j) {
+  let d2 = 0;
+  for (let k = 0; k < 3; k++) {
+    const d = Math.max(0, A[i + k] - B[j + 3 + k], B[j + k] - A[i + 3 + k]);
+    d2 += d * d;
+  }
+  return d2;
+}
+
+// Kortaste avståndet mellan två elements ytor, och punkterna där. Räkningen
+// släpper fram sidan med jämna mellanrum. Tar den för lång tid blir avstand
+// null, och d2 säger då hur långt det är som mest.
+const ISKR_MAX_NARA_MS = 2000;
+const ISKR_PAUS_MS     = 12;
 
 async function iskrNarmast(a, b, la, lb) {
   const T = _isf.varld.THREE;
@@ -326,38 +372,45 @@ async function iskrNarmast(a, b, la, lb) {
     lb.clampPoint(ut.pa, ut.pb);
     return { ...ut, avstand: null };
   }
-  const urval = (t, lada) => {
-    const l = [];
-    for (let i = 0; i < t.length; i += 9) {
-      const tr = new T.Triangle(...[0, 3, 6].map(k => new T.Vector3(t[i + k], t[i + k + 1], t[i + k + 2])));
-      const box = new T.Box3().setFromPoints([tr.a, tr.b, tr.c]);
-      const d2 = iskrLadAvstand2(box, lada);
-      if (d2 < ut.d2) l.push({ tr, box, d2 });
-    }
-    return l.sort((x, y) => x.d2 - y.d2);
-  };
-  const ta = urval(A, lb), tb = urval(B, la);
+  const trianglar = new Map();
+  const triangel = (t, i) => new T.Triangle(...[0, 3, 6].map(k => new T.Vector3(t[i * 9 + k], t[i * 9 + k + 1], t[i * 9 + k + 2])));
   const prova = (x, y) => { const d = x.distanceToSquared(y); if (d < ut.d2) { ut.d2 = d; ut.pa.copy(x); ut.pb.copy(y); } };
-  let prov = 0;
-  for (const x of ta) {
-    if (x.d2 >= ut.d2) break;
-    for (const y of tb) {
-      if (y.d2 >= ut.d2) break;
-      if (++prov > ISKR_MAX_NARA) return { ...ut, avstand: null };
-      if (iskrLadAvstand2(x.box, y.box) >= ut.d2) continue;
-      const ha = [x.tr.a, x.tr.b, x.tr.c], hb = [y.tr.a, y.tr.b, y.tr.c];
-      for (const h of ha) { y.tr.closestPointToPoint(h, q); prova(h, q); }
-      for (const h of hb) { x.tr.closestPointToPoint(h, q); prova(q, h); }
-      for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { iskrStrackor(ha[i], ha[(i + 1) % 3], hb[j], hb[(j + 1) % 3], p, q); prova(p, q); }
+  const paus = () => new Promise(r => setTimeout(r, 0));
+  await paus();
+  const tradA = iskrTrad(A);
+  await paus();
+  const tradB = iskrTrad(B), ladB = [...lb.min.toArray(), ...lb.max.toArray()];
+  // De av a:s trianglar som ligger närmast b först: då sållas resten bort fort.
+  const ko = [...tradA.ordning].map(i => ({ i, d2: iskrLadAvstand2(tradA.lador, i * 6, ladB, 0) })).filter(x => x.d2 < ut.d2).sort((x, y) => x.d2 - y.d2);
+  const start = performance.now();
+  let senast = start;
+  for (const { i, d2 } of ko) {
+    if (d2 >= ut.d2) break;
+    const nu = performance.now();
+    if (nu - start > ISKR_MAX_NARA_MS) return { ...ut, avstand: null };
+    if (nu - senast > ISKR_PAUS_MS) { await paus(); senast = performance.now(); }
+    const x = triangel(A, i), ha = [x.a, x.b, x.c];
+    const stack = [tradB.rot];
+    while (stack.length) {
+      const nod = stack.pop();
+      if (iskrLadAvstand2(tradA.lador, i * 6, nod.b, 0) >= ut.d2) continue;
+      if (nod.v) {
+        const dv = iskrLadAvstand2(tradA.lador, i * 6, nod.v.b, 0), dh = iskrLadAvstand2(tradA.lador, i * 6, nod.h.b, 0);
+        if (dv < dh) stack.push(nod.h, nod.v); else stack.push(nod.v, nod.h);
+        continue;
+      }
+      for (let m = nod.fran; m < nod.till; m++) {
+        const jj = tradB.ordning[m];
+        if (iskrLadAvstand2(tradA.lador, i * 6, tradB.lador, jj * 6) >= ut.d2) continue;
+        if (!trianglar.has(jj)) trianglar.set(jj, triangel(B, jj));
+        const y = trianglar.get(jj), hb = [y.a, y.b, y.c];
+        for (const h of ha) { y.closestPointToPoint(h, q); prova(h, q); }
+        for (const h of hb) { x.closestPointToPoint(h, q); prova(q, h); }
+        for (let e = 0; e < 3; e++) for (let f = 0; f < 3; f++) { iskrStrackor(ha[e], ha[(e + 1) % 3], hb[f], hb[(f + 1) % 3], p, q); prova(p, q); }
+      }
     }
   }
   return { ...ut, avstand: Math.sqrt(ut.d2) };
-}
-
-function iskrLadAvstand2(a, b) {
-  let d2 = 0;
-  for (const k of ['x', 'y', 'z']) d2 += Math.max(0, a.min[k] - b.max[k], b.min[k] - a.max[k]) ** 2;
-  return d2;
 }
 
 // Punkterna p på p1–q1 och q på p2–q2 som ligger närmast varandra.
@@ -397,36 +450,37 @@ async function iskrInuti(a, b) {
 // andra triangeln. Trianglar i samma plan (ytor som bara ligger an) räknas inte.
 function iskrTriSkarning(A, B) {
   const ut = [];
-  const nb = B.length / 9;
-  const lador = new Float64Array(nb * 6);
-  for (let j = 0; j < nb; j++) for (let k = 0; k < 3; k++) {
-    const x = B[j * 9 + k], y = B[j * 9 + 3 + k], z = B[j * 9 + 6 + k];
-    lador[j * 6 + k] = Math.min(x, y, z);
-    lador[j * 6 + 3 + k] = Math.max(x, y, z);
-  }
-  const min = [0, 0, 0], max = [0, 0, 0], punkter = [];
+  const { rot, lador, ordning } = iskrTrad(B);
+  if (!rot) return ut;
+  const lada = [0, 0, 0, 0, 0, 0], punkter = [], stack = [];
   let prov = 0;
   for (let i = 0; i < A.length; i += 9) {
     for (let k = 0; k < 3; k++) {
-      min[k] = Math.min(A[i + k], A[i + 3 + k], A[i + 6 + k]);
-      max[k] = Math.max(A[i + k], A[i + 3 + k], A[i + 6 + k]);
+      lada[k] = Math.min(A[i + k], A[i + 3 + k], A[i + 6 + k]);
+      lada[k + 3] = Math.max(A[i + k], A[i + 3 + k], A[i + 6 + k]);
     }
-    for (let j = 0; j < nb; j++) {
-      const l = j * 6;
-      if (lador[l] > max[0] || lador[l + 3] < min[0] || lador[l + 1] > max[1] || lador[l + 4] < min[1] || lador[l + 2] > max[2] || lador[l + 5] < min[2]) continue;
-      if (++prov > ISKR_MAX_TRI_PAR) return ut;
-      punkter.length = 0;
-      for (let e = 0; e < 3; e++) {
-        iskrKantGenom(A, i + e * 3, i + ((e + 1) % 3) * 3, B, j * 9, punkter);
-        iskrKantGenom(B, j * 9 + e * 3, j * 9 + ((e + 1) % 3) * 3, A, i, punkter);
+    stack.push(rot);
+    while (stack.length) {
+      const nod = stack.pop();
+      if (iskrLadAvstand2(lada, 0, nod.b, 0) > 0) continue;
+      if (nod.v) { stack.push(nod.v, nod.h); continue; }
+      for (let m0 = nod.fran; m0 < nod.till; m0++) {
+        const j = ordning[m0];
+        if (iskrLadAvstand2(lada, 0, lador, j * 6) > 0) continue;
+        if (++prov > ISKR_MAX_TRI_PAR) return ut;
+        punkter.length = 0;
+        for (let e = 0; e < 3; e++) {
+          iskrKantGenom(A, i + e * 3, i + ((e + 1) % 3) * 3, B, j * 9, punkter);
+          iskrKantGenom(B, j * 9 + e * 3, j * 9 + ((e + 1) % 3) * 3, A, i, punkter);
+        }
+        // De två punkter som ligger längst isär är sträckans ändar.
+        let bast = 1e-12, p0 = -1, p1 = -1;
+        for (let m = 0; m < punkter.length; m += 3) for (let n = m + 3; n < punkter.length; n += 3) {
+          const d = (punkter[m] - punkter[n]) ** 2 + (punkter[m + 1] - punkter[n + 1]) ** 2 + (punkter[m + 2] - punkter[n + 2]) ** 2;
+          if (d > bast) { bast = d; p0 = m; p1 = n; }
+        }
+        if (p0 >= 0) ut.push(punkter[p0], punkter[p0 + 1], punkter[p0 + 2], punkter[p1], punkter[p1 + 1], punkter[p1 + 2]);
       }
-      // De två punkter som ligger längst isär är sträckans ändar.
-      let bast = 1e-12, p0 = -1, p1 = -1;
-      for (let m = 0; m < punkter.length; m += 3) for (let n = m + 3; n < punkter.length; n += 3) {
-        const d = (punkter[m] - punkter[n]) ** 2 + (punkter[m + 1] - punkter[n + 1]) ** 2 + (punkter[m + 2] - punkter[n + 2]) ** 2;
-        if (d > bast) { bast = d; p0 = m; p1 = n; }
-      }
-      if (p0 >= 0) ut.push(punkter[p0], punkter[p0 + 1], punkter[p0 + 2], punkter[p1], punkter[p1 + 1], punkter[p1 + 2]);
     }
   }
   return ut;
@@ -518,7 +572,7 @@ async function iskrKrockar(arende, lank, plats) {
     }
     if (ut.par.length) ut.kalla = 'mc';
   } catch (err) {
-    console.warn('Krock: Model Coordination', err);
+    if (_isf.varld) console.warn('Krock: Model Coordination', err);
     ut.fel = String(err.message || err).slice(0, 200);
   }
   // Hela par före halva: det som går att visa fullt ut kommer först.

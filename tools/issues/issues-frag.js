@@ -820,7 +820,13 @@ let _isfArendeNr = 0;
 // är kända, och markören flyttas till den exakta punkten där de möts.
 //   tidigt   ärendets egna modeller är inne men resten laddas fortfarande
 //   stilla   ärendet visas redan: räkna om krocken men rör inte kamera och snitt
-async function isfGaTillArende(arende, lank, tidigt = false, stilla = false) {
+// Stängs visaren mitt i sökningen finns inget kvar att visa, och felet är inget fel.
+async function isfGaTillArende(...val) {
+  const v = _isf.varld;
+  try { await isfGaTill(...val); } catch (err) { if (_isf.varld === v && v) console.warn('Modellvisaren: gå till ärende', err); }
+}
+
+async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
   const nr = ++_isfArendeNr;
   const inaktuell = () => nr !== _isfArendeNr || _isf.varld !== v;
   if (!arende) return;
@@ -847,7 +853,7 @@ async function isfGaTillArende(arende, lank, tidigt = false, stilla = false) {
 
   let plats = _isf.platser.get(arende.id);
   if (plats === undefined) {
-    if (lank) try { plats = await isfPlacera(lank); } catch (err) { console.warn('Modellvisaren: placera', err); }
+    if (lank) try { plats = await isfPlacera(lank); } catch (err) { if (_isf.varld === v) console.warn('Modellvisaren: placera', err); }
     if (lank) _isf.platser.set(arende.id, plats || null);
   }
   if (inaktuell()) return;
@@ -877,7 +883,7 @@ async function isfGaTillArende(arende, lank, tidigt = false, stilla = false) {
   // Ett fel hos Autodesk sparas inte: nästa klick frågar igen (se ISKR_VILA_MS).
   if (krock.fel && _isf.krockar.get(arende.id) === lofte) _isf.krockar.delete(arende.id);
   if (inaktuell()) return;
-  const k = await iskvVisa(krock).catch(err => { console.warn('Modellvisaren: krock', err); return null; });
+  const k = await iskvVisa(krock).catch(err => { if (_isf.varld === v) console.warn('Modellvisaren: krock', err); return null; });
   if (inaktuell()) return;
   await iskvOmgivning();
   if (inaktuell()) return;

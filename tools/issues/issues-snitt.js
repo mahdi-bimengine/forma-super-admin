@@ -260,13 +260,20 @@ function issSynligPunkt(p, n) {
   // vänster och egenskaperna till höger.
   const kort = document.getElementById('isf-krock'), kb = kort?.offsetWidth || 0, kh = kort?.offsetHeight || 0;
   const panel = document.getElementById('isf-egenskaper')?.offsetWidth || 0;
-  const syns = x => {
+  // En pil som pekar mot kameran blir lång på skärmen: spetsen ska också synas.
+  const spets = new T.Vector3();
+  const syns = x => fritt(x) && (!n || iBild(spets.copy(x).addScaledVector(n, issMeterPerPx(x) * ISS_PIL_PX)));
+  const iBild = x => {
+    q.copy(x).project(kam);
+    return Math.abs(q.z) < 1 && Math.abs(q.x) < 0.98 && Math.abs(q.y) < 0.98;
+  };
+  const fritt = x => {
     q.copy(x).applyMatrix4(kam.matrixWorldInverse);
     if (q.z > -kam.near) return false;
     q.applyMatrix4(kam.projectionMatrix);
     const px = (q.x + 1) / 2 * b, py = (1 - q.y) / 2 * h;
-    if (px < kb + 30 && py < kh + 30) return false;
-    return px > 60 && px < b - 60 - panel && py > 50 && py < h - Math.min(130, h * 0.35);
+    if (px < kb + 60 && py < kh + 60) return false;
+    return px > 70 && px < b - 70 - panel && py > 60 && py < h - Math.min(170, h * 0.42);
   };
   if (syns(p)) return p;
   const { mitt, halv, vrid } = _iss.lada;
@@ -278,7 +285,7 @@ function issSynligPunkt(p, n) {
   const till = n ? fran.clone().addScaledVector(n, p.clone().sub(fran).dot(n)) : p;
   if (n && syns(till)) return till;
   let lo = 0, hi = 1;
-  for (let i = 0; i < 12; i++) { const t = (lo + hi) / 2; if (syns(q.clone().lerpVectors(fran, till, t))) lo = t; else hi = t; }
+  for (let i = 0; i < 12; i++) { const t = (lo + hi) / 2; if (syns(new T.Vector3().lerpVectors(fran, till, t))) lo = t; else hi = t; }
   // Vridringen stannar på halva vägen, så att den inte hamnar på nedåtpilen.
   return fran.clone().lerp(till, n ? lo : lo * 0.5);
 }
@@ -298,7 +305,7 @@ function issPlacera() {
       if (d.slag === 'sida') {
         const [axel, rikt] = ISS_SIDOR[d.index];
         const n = issAxel(axel, vrid).multiplyScalar(rikt);
-        satt(d.h, issSynligPunkt(mitt.clone().addScaledVector(n, halv.getComponent(axel)), n), new T.Quaternion().setFromUnitVectors(upp, n));
+        satt(d.h, _iss.drag?.del === d && _iss.drag.pos ? _iss.drag.pos : issSynligPunkt(mitt.clone().addScaledVector(n, halv.getComponent(axel)), n), new T.Quaternion().setFromUnitVectors(upp, n));
       } else {
         const horn = mitt.clone().addScaledVector(issAxel(0, vrid), halv.x).addScaledVector(issAxel(2, vrid), halv.z);
         horn.y -= halv.y;
@@ -413,6 +420,9 @@ function issKopplaMus(behallare) {
       const { mitt, halv, vrid } = _iss.lada;
       const n = issAxel(axel, vrid).multiplyScalar(rikt);
       Object.assign(drag, { axel, n, p: del.h.position.clone(), mitt: mitt.clone(), halv: halv.getComponent(axel) });
+      // Så långt innanför sidan sitter handtaget (0 när sidan syns i bilden).
+      drag.inne = Math.max(0, halv.getComponent(axel) - del.h.position.clone().sub(mitt).dot(n));
+      drag.minst = 4 * issMeterPerPx(drag.p);
       drag.t0 = issLangs(ray, drag.p, n);
     } else if (del.slag === 'flytta') {
       const p = _iss.plan[del.index];
@@ -469,6 +479,9 @@ function issDra(ray, steg) {
     let flytt = t - d.t0;
     if (steg) flytt = Math.round(flytt * 10) / 10;
     if (d.del.slag === 'sida') {
+      // Handtaget följer musen. Dras det inåt börjar sidan där handtaget sitter.
+      d.pos = d.p.clone().addScaledVector(d.n, flytt);
+      if (d.inne > 0.01 && flytt < -d.minst) flytt -= d.inne;
       const halv = Math.max(ISS_MINST_M, d.halv + flytt / 2);
       _iss.lada.halv.setComponent(d.axel, halv);
       _iss.lada.mitt.copy(d.mitt).addScaledVector(d.n, halv - d.halv);
