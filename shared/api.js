@@ -43,10 +43,24 @@ function mdBas() {
   return apsRegion() === 'EMEA' ? '/modelderivative/v2/regions/eu/designdata' : '/modelderivative/v2/designdata';
 }
 
+// Har Autodesk svarat att kvoten är slut ("API request capacity exceeded") nekas
+// allt mot samma tjänst en stund. Då skickas inget mer dit på APS_VILA_MS; anropen
+// får samma svar direkt. apsFragaIgen släpper pausen, när användaren ber om det.
+const APS_TJANSTER = ['/construction/issues/', '/bim360/modelset/', '/bim360/clash/'];
+const APS_VILA_MS  = 3 * 60e3;
+const _apsVila = new Map();   // tjänst → { till, text }
+
+function apsFragaIgen() {
+  _apsVila.clear();
+}
+
 // Alla anrop mot APS med den inloggades token går hit. Får anropet 401 förnyas
 // token och anropet görs om en gång. Går det inte visas "Logga in igen".
 async function apsFetch(url, opt = {}) {
   if (!_token) throw new Error('No APS token set. Call setToken() first.');
+  const tjanst = APS_TJANSTER.find(s => url.includes(s));
+  const vila = _apsVila.get(tjanst);
+  if (vila?.till > Date.now()) return new Response(vila.text, { status: 403 });
   // Huvudena byggs vid varje försök, så att omförsöket efter en förnyad
   // inloggning skickar den nya token och inte den som just gick ut.
   const gor = () => {
@@ -57,6 +71,10 @@ async function apsFetch(url, opt = {}) {
   let res = await gor();
   if (res.status === 401 && await apsFornyaToken()) res = await gor();
   if (res.status === 401) _tokenUtgangen?.();
+  if (res.status === 403 && tjanst) {
+    const text = await res.clone().text().catch(() => '');
+    if (/capacity exceeded/i.test(text)) _apsVila.set(tjanst, { till: Date.now() + APS_VILA_MS, text });
+  }
   return res;
 }
 

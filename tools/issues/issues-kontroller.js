@@ -87,7 +87,7 @@ function iskoSnittMenyHtml() {
       <span class="block text-[10px] text-ads-muted">${text}</span></button>`;
   return `
     <div class="absolute bottom-full left-16 mb-2 w-64 bg-white border border-ads-border rounded shadow-lg py-1 text-xs">
-      ${rad("isfSnitt('lada')", 'Snittlåda', _isf.vald ? 'Runt det markerade elementet.' : _iskv.krock?.par.length ? 'Runt krocken.' : 'Runt det du ser.')}
+      ${rad("isfSnitt('lada')", 'Snittlåda', _isf.vald ? 'Runt det markerade elementet.' : _iskv.krock?.par.length ? 'Runt ärendets element.' : 'Runt det du ser.')}
       ${rad("isfSnitt('y')", 'Vågrätt plan', 'Som en planritning.')}
       ${rad("isfSnitt('x')", 'Lodrätt plan, öst–väst', 'Skär tvärs över X-axeln.')}
       ${rad("isfSnitt('z')", 'Lodrätt plan, nord–syd', 'Skär tvärs över Y-axeln.')}
@@ -242,7 +242,7 @@ function iskoStorPlats() {
     document.body.append(el);
     el.querySelector('#isko-lista').addEventListener('click', e => {
       const id = e.target.closest('[data-arende]')?.dataset.arende;
-      if (id) isvVisa(isAllaArenden().find(a => a.id === id));
+      if (id) isvVisa(isvArenden().find(a => a.id === id));
     });
   }
   return el.querySelector('#isko-modell');
@@ -252,12 +252,12 @@ function iskoStorPlats() {
 function iskoRitaLista() {
   const lista = document.getElementById('isko-lista');
   if (!lista) return;
-  const perId = new Map(isAllaArenden().map(a => [a.id, a]));
+  const perId = new Map(isvArenden().map(a => [a.id, a]));
   const arenden = [...document.querySelectorAll('tr[data-isv]')].map(tr => perId.get(tr.dataset.isv)).filter(Boolean);
   const html = arenden.map(a => {
     const aktiv = a.id === _isv.aktiv?.id, lage = isvRadLage(a.id);
     return `
-      <button data-arende="${vkEsc(a.id)}" class="w-full text-left px-3 py-2 border-b border-ads-border/60 flex gap-2 ${aktiv ? 'bg-ads-blue/10' : 'hover:bg-ads-gray'} ${lage && !aktiv ? 'opacity-50' : ''}"
+      <button data-arende="${vkEsc(a.id)}" class="w-full text-left px-3 py-2 border-b border-ads-border/60 flex gap-2 ${aktiv ? 'bg-ads-blue/10' : 'hover:bg-ads-gray'} ${lage && lage !== 'borta' && !aktiv ? 'opacity-50' : ''}"
               style="${aktiv ? 'box-shadow: inset 3px 0 0 #0696D7' : ''}">
         <span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${IS_STATUS[a.status]?.farg || '#999'}" title="${vkEsc(isStatusLabel(a.status))}"></span>
         <span class="min-w-0"><span class="block text-xs"><span class="font-mono text-ads-muted">#${a.nr}</span> <span class="font-medium">${vkEsc(a.rubrik)}</span></span>

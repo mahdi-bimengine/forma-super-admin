@@ -469,6 +469,7 @@ async function isLasSenasteKommentar(a) {
 
 // Läser senaste kommentaren för ärendena som saknar den. framsteg(klara, totalt).
 async function isLasKommentarer(arenden, framsteg) {
+  isKommentarerFranLager(arenden);
   const saknas = arenden.filter(a => a.antalKommentarer > 0 && _is.kommentarer.get(a.id)?.uppdaterat !== a.uppdaterat);
   let i = 0, klara = 0;
   const arbetare = async () => {
@@ -480,6 +481,34 @@ async function isLasKommentarer(arenden, framsteg) {
     }
   };
   await Promise.all(Array.from({ length: Math.min(6, saknas.length) }, arbetare));
+  if (saknas.length) isKommentarerTillLager(arenden);
+}
+
+// Kommentarerna sparas i webbläsaren per ärende och uppdateringstid. Nästa gång
+// frågas ACC bara om ärenden som har ändrats sedan dess, i stället för om alla.
+// Namnen slås upp på nytt och sparas inte.
+function isKommentarerFranLager(arenden) {
+  for (const pid of new Set(arenden.map(a => a.projektId))) {
+    const lager = isvLasVal(`is-kommentarer:${pid}`, {});
+    const reg = _is.projekt.get(pid)?.namnRegister;
+    for (const a of arenden) {
+      const [uppdaterat, k] = (a.projektId === pid && lager[a.id]) || [];
+      if (!uppdaterat || uppdaterat !== a.uppdaterat || _is.kommentarer.has(a.id)) continue;
+      const namn = k && reg?.get(k.avId);
+      _is.kommentarer.set(a.id, { uppdaterat, senaste: k && { ...k, av: namn?.namn || k.avId || '', foretag: namn?.foretag || '', email: namn?.email || '' } });
+    }
+  }
+}
+
+function isKommentarerTillLager(arenden) {
+  for (const pid of new Set(arenden.map(a => a.projektId))) {
+    const lager = {};
+    for (const a of arenden) {
+      const p = a.projektId === pid && _is.kommentarer.get(a.id);
+      if (p) lager[a.id] = [p.uppdaterat, p.senaste && { text: p.senaste.text, avId: p.senaste.avId, tid: p.senaste.tid }];
+    }
+    isvSparaVal(`is-kommentarer:${pid}`, lager);
+  }
 }
 
 function isSenasteKommentar(a) {

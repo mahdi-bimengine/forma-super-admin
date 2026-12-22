@@ -1,14 +1,14 @@
-// issues-krock.js — vilka element som krockar i ett ärende, och exakt var.
+// issues-krock.js — elementen i ett ärende, och hur de ligger mot varandra nu.
 //
-// Tre steg, från säkrast till osäkrast:
+// Verktyget följer upp krockar som redan har ett ärende: är de lösta eller inte?
+// Det letar aldrig efter krockar (Mahdi, 2026-12-22). Elementen kommer därför
+// bara från ärendet självt:
 //   1. Clashgruppen. Ett ärende som skapats ur en krock i Model Coordination är
 //      kopplat till en clashgrupp. Clashkörningens resultatfiler säger vilka två
-//      objekt som krockar (vänster och höger), och egenskapskatalogen (Model
+//      objekt det gäller (vänster och höger), och egenskapskatalogen (Model
 //      Properties) översätter dem till elementens GlobalId eller UniqueId.
-//   2. Geometrin. Saknas clashgruppen (eller finns inte elementen i den lätta
-//      modellen) letas det som skär elementet vid nålen upp i den lätta modellen.
-//      Resultatet visas som "trolig krock".
-//   3. Inget hittas: bara nålen visas, som förut.
+//   2. En BCF-fil (issues-bcf.js), som anger elementen direkt.
+//   3. Annars elementet som ärendets nål sitter på.
 //
 // Krockens plats räknas ut ur elementens egna ytor (iskrSkarning): trianglarna i
 // det ena skärs mot trianglarna i det andra, och linjerna där de möts är
@@ -33,9 +33,7 @@ const _iskr = {
 
 const ISKR_MAX_PAR      = 60;     // så många krockar per ärende slås upp
 const ISKR_MAX_TRI_PAR  = 3e6;    // tak för triangeljämförelser per krock
-const ISKR_MAX_KANDIDAT = 40;     // element som provas när krocken räknas ut ur geometrin
 const ISKR_VILA_MS     = 3 * 60e3; // så länge vilar frågorna när Autodesk har nekat (403, 429)
-const ISKR_NAL_M        = 0.3;    // element så här nära nålen räknas som "vid nålen"
 
 // ── 1. Clashgruppen ───────────────────────────────────────────────────────────
 
@@ -180,6 +178,8 @@ function iskrRadGuid(r) {
 // Ärendets krockar enligt Model Coordination: [{ v, h, dist }], där v och h är
 // { lineage, guid, ext, namn }. Tomt om ärendet inte hör till någon clashgrupp.
 function iskrPar(pid, arendeId, nal) {
+  const bcf = ibcfArende(arendeId);
+  if (bcf) return Promise.resolve(ibcfPar(bcf));
   if (!_iskr.par.has(arendeId)) {
     const vila = _iskr.vila.get(pid);
     if (vila?.till > Date.now()) return Promise.reject(new Error(vila.fel));
@@ -223,6 +223,13 @@ function iskrGuider(sida) {
   return [...new Set([sida.guid, isfArIfcGuid(sida.ext) ? sida.ext : null, isfRevitTillIfcGuid(sida.ext)].filter(Boolean))];
 }
 
+// Revits ElementId ur ett UniqueId, eller ur en BCF-fil som anger numret som det är.
+function iskrRevitId(ext) {
+  if (/^\d{3,12}$/.test(ext || '')) return Number(ext);
+  const hex = /^[0-9a-f]{8}-.*-([0-9a-f]{8})$/i.exec(ext || '')?.[1];
+  return hex ? parseInt(hex, 16) : null;
+}
+
 async function iskrHitta(sida) {
   const v = _isf.varld;
   const guider = iskrGuider(sida);
@@ -234,9 +241,9 @@ async function iskrHitta(sida) {
       if (id != null) { iskrMinnsFil(sida.lineage, m.modelId); return { modelId: m.modelId, localId: id }; }
     }
   }
-  const revitId = /-([0-9a-f]{8})$/i.exec(sida.ext || '')?.[1];
-  if (!revitId || !/^[0-9a-f]{8}-/i.test(sida.ext)) return null;
-  const tag = new RegExp(`^${parseInt(revitId, 16)}$`);
+  const revitId = iskrRevitId(sida.ext);
+  if (!revitId) return null;
+  const tag = new RegExp(`^${revitId}$`);
   const traffar = [];
   for (const m of modeller) {
     const ids = await m.getItemsByQuery({ attributes: { queries: [{ name: /^Tag$/, value: tag }] } }).catch(() => []);
@@ -508,59 +515,13 @@ function iskrKantGenom(P, a, b, T, t, ut) {
   ut.push(ax + s * dx, ay + s * dy, az + s * dz);
 }
 
-// Alla elements lådor i en modell, i visarens koordinater. Läses en gång.
-function iskrLador(m) {
-  if (!_isf.lador.has(m.modelId)) {
-    _isf.lador.set(m.modelId, (async () => {
-      const ids = await m.getItemsIdsWithGeometry();
-      return { ids, boxar: await m.getBoxes(ids) };
-    })());
-  }
-  return _isf.lador.get(m.modelId);
-}
-
-// Den troligaste krocken vid nålen när Model Coordination inte har svaret:
-// det element ur en annan modell som skär nålens element närmast nålen.
-async function iskrUppskatta(plats) {
-  const v = _isf.varld;
-  const T = v.THREE;
-  const vid = new T.Box3(plats.punkt.clone(), plats.punkt.clone()).expandByScalar(ISKR_NAL_M);
-  const eget = plats.localId != null ? { modelId: plats.modelId, localId: plats.localId } : null;
-  // Är nålen exakt räcker det som ligger vid den, annars allt som rör elementet.
-  const sok = plats.exakt || !plats.elementLada ? vid : plats.elementLada;
-  const nara = [];
-  for (const m of v.fm.list.values()) {
-    if (_isf.dolda.has(m.modelId)) continue;
-    const { ids, boxar } = await iskrLador(m);
-    for (let i = 0; i < ids.length; i++) {
-      const b = boxar[i];
-      if (!b || !b.intersectsBox(sok) || (eget && m.modelId === eget.modelId && ids[i] === eget.localId)) continue;
-      const s = b.getSize(new T.Vector3());
-      nara.push({ modelId: m.modelId, localId: ids[i], d: b.distanceToPoint(plats.punkt), volym: s.x * s.y * s.z });
-    }
-  }
-  nara.sort((a, b) => a.d - b.d || a.volym - b.volym);
-  nara.length = Math.min(nara.length, ISKR_MAX_KANDIDAT);
-  const forsta = eget ? [eget] : nara.slice(0, 8);
-  let bast = null;
-  for (const a of forsta) for (const b of nara) {
-    if (b.modelId === a.modelId || (!eget && nara.indexOf(b) <= nara.indexOf(a))) continue;
-    const s = await iskrSkarning(a, b).catch(() => null);
-    if (!s || s.typ === 'nara') continue;
-    // Närmast nålen vinner. Element som bara nuddar varandra (en kabelstege längs
-    // en kanal) är sällan krocken, så de kommer efter dem som går in i varandra.
-    const d = s.lada.distanceToPoint(plats.punkt) + 0.1 * s.mitt.distanceTo(plats.punkt) + (s.typ === 'skar' && s.djup < 0.002 ? 0.5 : 0);
-    if (!bast || d < bast.d - 0.001) bast = { a: { modelId: a.modelId, localId: a.localId }, b: { modelId: b.modelId, localId: b.localId }, skarning: s, d };
-  }
-  return bast;
-}
-
 // ── Ärendets krockar i den lätta modellen ─────────────────────────────────────
-// { kalla: 'mc' | 'geometri' | null, par: [{ a, b, skarning, dist, namn… }],
+// { kalla: 'mc' | 'bcf' | 'nal' | null, par: [{ a, b, skarning, dist, namn… }],
 //   totalt, saknas, fel }
 // a ritas rött och b grönt, som vänster och höger i Model Coordination. a eller
 // b är null när elementet inte finns i den lätta modellen.
 async function iskrKrockar(arende, lank, plats) {
+  if (lank?.bcf) return ibcfKrockar(arende, lank.bcf);
   const ut = { kalla: null, par: [], totalt: 0, saknas: 0, fel: null };
   try {
     const svar = await iskrPar(arende.projektId, arende.id, lank?.details?.externalId);
@@ -568,7 +529,7 @@ async function iskrKrockar(arende, lank, plats) {
     for (const p of svar.par) {
       const [a, b] = await Promise.all([iskrHitta(p.v), iskrHitta(p.h)]);
       if (!a && !b) { ut.saknas++; continue; }
-      ut.par.push({ a, b, dist: p.dist, namnA: p.v.namn, namnB: p.h.namn, skarning: null });
+      ut.par.push({ a, b, dist: p.dist, namnA: p.v.namn, namnB: p.h.namn, filA: p.v.lineage, filB: p.h.lineage, skarning: null });
     }
     if (ut.par.length) ut.kalla = 'mc';
   } catch (err) {
@@ -577,9 +538,9 @@ async function iskrKrockar(arende, lank, plats) {
   }
   // Hela par före halva: det som går att visa fullt ut kommer först.
   ut.par.sort((x, y) => !!(y.a && y.b) - !!(x.a && x.b));
-  if (!ut.par.some(p => p.a && p.b) && plats) {
-    const g = await iskrUppskatta(plats);
-    if (g) return { ...ut, kalla: 'geometri', par: [{ a: g.a, b: g.b, dist: null, namnA: '', namnB: '', skarning: g.skarning }] };
+  if (!ut.par.length && plats?.localId != null) {
+    ut.kalla = 'nal';
+    ut.par.push({ a: { modelId: plats.modelId, localId: plats.localId }, b: null, dist: null, namnA: '', namnB: '', skarning: null });
   }
   return ut;
 }

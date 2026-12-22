@@ -63,7 +63,6 @@ const _isf = {
   arendePlan: false,    // planen uppifrån visas (knappen Plan); aldrig första vyn, nollställs vid nytt ärende
   omgivning: isvLasVal('isf-omgivning', 'tona'),   // 'visa' | 'tona' | 'dolj': allt utom elementen som krockar
   krockar:   new Map(), // ärende-id → löfte om krockarna (iskrKrockar); töms när modellerna ändras
-  lador:     new Map(), // modell-id → löfte om { ids, boxar } (iskrLador)
 };
 
 // Vyn vid ett ärende (docs/SPEC-ARENDEVISARE.md, Mahdi 2026-11-10). Mått i meter.
@@ -356,7 +355,6 @@ async function isfLaddaProjekt(pid) {
         // Modellerna har ändrats: ärendenas placering räknas om.
         andrat = true;
         _isf.platser.clear();
-        _isf.lador.clear();
         _isf.krockar.clear();
         if (forsta && _isf.laddade.size && !_isv.aktiv) await isfVisaAllt();
       }
@@ -540,7 +538,6 @@ async function isfTomVisaren() {
   _isf.vald = null;
   _isf.platser.clear();
   _isf.lage.clear();
-  _isf.lador.clear();
   _isf.krockar.clear();
   _isf.doldaElement.clear();
   _isf.isolerade = null;
@@ -673,7 +670,7 @@ function isfFranAutodesk(p, offset, fil, modell, variant = ISF_KARTVARIANTER[0])
   const o = isfTre(offset) || [0, 0, 0];
   const e = fil.ifc.enhet || 1;
   let [x, y, z] = xyz.map((n, i) => (n + (Number.isFinite(o[i]) ? o[i] : 0)) * (variant.meter ? 1 / e : 1));
-  const k = fil.ifc.karta;
+  const k = variant.utanKarta ? null : fil.ifc.karta;
   if (k) {
     const u = variant.kartaMeter ? 1 / e : 1, s = variant.kartaMeter ? 1 : k.s;
     const dx = x - k.E * u, dy = y - k.N * u;
@@ -694,6 +691,7 @@ const ISF_KARTVARIANTER = [
 
 // Var ärendet sitter i den lätta modellen, eller null om dess modell och element saknas.
 async function isfPlacera(lank) {
+  if (lank.bcf) return ibcfPlacera(lank.bcf);
   const v = _isf.varld;
   const T = v.THREE;
   const filer = ilmFiler(_isf.projektId).filter(f => v.fm.list.has(f.ifc.itemId));
@@ -792,15 +790,18 @@ async function isfKartlagg(pid) {
   if (_isf.projektId !== pid) return;
   _isf.lage = new Map(arenden.map(([id, l]) => [id, lineages.has(isvLineage(l.urn)) || hittade.has(guid.get(id)) ? 'ja' : 'nej']));
   isvRitaRad();
-  // Ärenden med en clashgrupp kan visas ändå: krockens andra element, eller samma
-  // element med ett annat id, kan finnas här. De provas när de klickas.
-  const grupper = await iskrGrupper(pid).catch(() => null);
+  await ibcfKartlagg(pid);
+  // Ärenden med en clashgrupp kan visas ändå: det andra elementet, eller samma
+  // element med ett annat id, kan finnas här. De provas när de klickas. Grupperna
+  // hämtas inte bara för detta: är de inte redan lästa blir raden grå men klickbar.
+  const grupper = await _iskr.grupper.get(pid)?.catch(() => null);
   if (!grupper || _isf.projektId !== pid) return;
   for (const [id, l] of _isf.lage) if (l === 'nej' && grupper.has(id)) _isf.lage.set(id, 'kanske');
   isvRitaRad();
 }
 
-// 'ja', 'nej', 'kanske' (har en clashgrupp, provas vid klick) eller null (okänt än, eller ett annat projekt än det som visas).
+// 'ja', 'nej', 'kanske' (provas vid klick), 'borta' (BCF: elementen saknas men
+// platsen är känd) eller null (okänt än, eller ett annat projekt än det som visas).
 function isfArendeLage(id) {
   return _isf.lage.get(id) || null;
 }
@@ -865,18 +866,18 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
   }
   if (plats && !stilla) {
     isfFlygTill(plats.punkt, plats.kamera);
-    isfArendesnitt(plats.punkt, plats.snitt);
+    if (plats.baraVy) issRensa(); else isfArendesnitt(plats.punkt, plats.snitt);
   }
   await isfRensaArende();
   if (inaktuell()) return;
   _isf.markorSkala = ISF_MARKOR;
-  if (plats) { _isf.visat = arende.id; isfSattMarkor(arende, plats.punkt); }
+  if (plats) { _isf.visat = arende.id; if (!plats.baraVy) isfSattMarkor(arende, plats.punkt); }
   await isfMarkera(null);
   if (inaktuell()) return;
 
   _iskv.laddar = true;
   iskvRitaKort();
-  if (!plats) isvSattStatus('Letar upp krocken…'); else isvRitaRad();
+  if (!plats) isvSattStatus('Letar upp ärendets element…'); else isvRitaRad();
   const lofte = _isf.krockar.get(arende.id) || iskrKrockar(arende, lank, plats);
   if (lank) _isf.krockar.set(arende.id, lofte);
   const krock = await lofte;
@@ -889,8 +890,8 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
   if (inaktuell()) return;
 
   if (!k) {
-    isvSattStatus(plats ? (plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.')
-      : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
+    isvSattStatus(plats?.baraVy ? 'Bara platsen visas, med ärendets kamera.' : plats ? (plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.')
+      : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
     if (!plats) { _isf.lage.set(arende.id, 'nej'); isvRitaRad(); }
     return;
   }
@@ -905,8 +906,8 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
   // Visas ärendet redan (stilla) flyttas vyn bara om krocken visade sig ligga
   // någon annanstans, och bara om användaren inte själv har tagit över.
   const fel = !_isf.flogTill || _isf.flogTill.distanceTo(k.mitt) > 0.25;
-  if (!_isf.snittRort && !plats?.exakt && (!stilla || (fel && !_isf.kameraRort))) isfTillKrock(k);
-  isvSattStatus(k.typ === 'halv' ? 'Bara det ena av elementen finns i den lätta modellen.' : '');
+  if (!_isf.snittRort && !plats?.exakt && !plats?.vyOk && (!stilla || (fel && !_isf.kameraRort))) isfTillKrock(k);
+  isvSattStatus(k.typ === 'halv' && krock.kalla === 'mc' ? 'Bara det ena av elementen finns i den lätta modellen.' : '');
 }
 
 // Kamera, snitt och markör till krocken.
@@ -928,12 +929,14 @@ function isfArendetsKrockfiler(arende, lank) {
     if (_isv.aktiv?.id !== arende.id || _isf.projektId !== arende.projektId) return;
     // En Revit-fil: IFC-filen som den hittades i förra gången (iskrMinnsFil).
     const kanda = isvLasVal(`isf-revit-ifc:${arende.projektId}`, {});
-    _isf.arendetsFiler = new Set(par.flatMap(p => [p.v.lineage, p.h.lineage]).flatMap(l => [l, ...(kanda[l] || [])]));
+    const urFiler = [...new Set(par.flatMap(p => [p.v.lineage, p.h.lineage]).filter(Boolean))];
+    _isf.arendetsFiler = new Set(urFiler.flatMap(l => [l, ...(kanda[l] || [])]));
+    if (lank?.bcf) for (const f of ilmFiler(arende.projektId)) if (lank.bcf.filer.includes(isfStam(f.ifc.namn))) _isf.arendetsFiler.add(f.ifc.itemId);
     if (_isf.tidigt.arende === arende.id) _isf.tidigt.par = par;
     isfForsokTidigt(arende.projektId);
     // Första gången: IFC-filen med samma namn som Revit-filen är en bra gissning.
     const ifc = ilmFiler(arende.projektId);
-    for (const l of new Set(par.flatMap(p => [p.v.lineage, p.h.lineage]))) {
+    for (const l of urFiler) {
       if (kanda[l] || !_isf.laddar || ifc.some(f => f.ifc.itemId === l)) continue;
       isfFilstam(arende.projektId, l).then(stam => {
         if (!stam || _isv.aktiv?.id !== arende.id || !_isf.arendetsFiler) return;
@@ -1536,7 +1539,6 @@ function isfStang() {
   _isf.vald = null;
   _isf.platser.clear();
   _isf.lage.clear();
-  _isf.lador.clear();
   _isf.markor = null;
   if (!v) return;
   v.observer.disconnect();

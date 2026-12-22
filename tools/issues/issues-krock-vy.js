@@ -1,8 +1,10 @@
-// issues-krock-vy.js — visar krocken i den lätta modellen.
+// issues-krock-vy.js — visar ärendets element i den lätta modellen, så att det går
+// att se om krocken är löst.
 //
 // Elementen färgas rött och grönt som i Model Coordination, linjen där de möts
-// ritas gul, och omgivningen kan visas, tonas ner eller döljas. Vilka elementen
-// är och var de möts räknas ut i issues-krock.js.
+// ritas gul, och omgivningen kan visas, tonas ner eller döljas. Kortet säger om
+// elementen fortfarande går in i varandra, och hur ny modellen är jämfört med
+// ärendet. Vilka elementen är avgörs i issues-krock.js.
 //
 // Det som annars skyms (krocken inne i en vägg eller ovanför ett undertak)
 // skymtar igenom: elementens kanter och en svag färg ritas en gång till i
@@ -231,25 +233,28 @@ function iskvRitaKort() {
   const k = _iskv.krock;
   if (!_iskv.laddar && !k) { ruta.innerHTML = ''; return; }
   const ram = inne => `<div class="w-80 bg-white/95 border border-ads-border rounded shadow-lg text-xs">${inne}</div>`;
-  if (_iskv.laddar) { ruta.innerHTML = ram('<div class="px-3 py-2 text-ads-muted">Letar upp krocken…</div>'); return; }
+  if (_iskv.laddar) { ruta.innerHTML = ram('<div class="px-3 py-2 text-ads-muted">Letar upp ärendets element…</div>'); return; }
   // Autodesk svarade inte: säg det, och låt det gå att fråga igen.
-  const felText = k.fel ? `Krocken kunde inte läsas ur Model Coordination (${vkEsc(k.fel)}). <button onclick="iskvForsokIgen()" class="text-ads-blue hover:underline">Försök igen</button>` : '';
+  const felText = k.fel ? `Det andra elementet kunde inte läsas ur Model Coordination (${vkEsc(k.fel)}). <button onclick="iskvForsokIgen()" class="text-ads-blue hover:underline">Försök igen</button>` : '';
   const par = k.par[_iskv.nr];
   if (!par) {
     ruta.innerHTML = ram(`<div class="px-3 py-2 text-ads-muted">${k.fel ? felText
       : k.totalt && _isf.laddar ? 'Letar efter elementen medan modellerna laddas…'
-      : k.totalt ? 'Elementen som krockar finns inte i den lätta modellen. Kontrollera att deras IFC-filer ingår.' : 'Ärendet är inte kopplat till någon krock.'}</div>`);
+      : k.totalt ? 'Ärendets element finns inte i den lätta modellen. De kan vara borttagna, eller så ingår inte deras IFC-filer.' : k.kalla === 'bcf' ? 'BCF-filen anger inget element för ärendet.' : 'Ärendet anger inget element.'}</div>`);
     return;
   }
   const s = par.skarning;
   const cm = m => m >= 0.1 ? `${m.toFixed(2).replace('.', ',')} m` : `${Math.max(1, Math.round(m * 1000))} mm`;
   const gomd = [par.a, par.b].some(e => e && _isf.dolda.has(e.modelId));
-  const lage = gomd ? 'En av modellerna är dold i listan Modeller, så bara elementets kanter syns.'
-    : !s ? '' : s.typ === 'skar' ? 'Den gula linjen visar var ytorna möts.' : s.typ === 'inuti' ? 'Det ena elementet ligger helt inne i det andra.'
-    : s.typ === 'nara' ? (s.avstand === null ? `Elementen rör inte varandra i den här versionen. Avstånd högst ${cm(s.hogst)}.`
-      : s.avstand < 0.0005 ? 'Elementen nuddar varandra i den här versionen, men går inte in i varandra.'
-      : `Elementen rör inte varandra i den här versionen. Avstånd ${cm(s.avstand)}.`)
-    : _isf.laddar ? 'Letar efter det andra elementet medan modellerna laddas…' : 'Bara det ena elementet finns i den lätta modellen.';
+  // [färg, text]: rött = går in i varandra, gult = nuddar, grönt = går inte in i varandra.
+  const [prick, lage] = !s ? ['', '']
+    : s.typ === 'skar' && s.djup >= 0.002 ? [ISKV_FARG_A, 'Elementen går fortfarande in i varandra. Den gula linjen visar var.']
+    : s.typ === 'inuti' ? [ISKV_FARG_A, 'Det ena elementet ligger fortfarande helt inne i det andra.']
+    : s.typ === 'skar' || (s.typ === 'nara' && s.avstand !== null && s.avstand < 0.0005) ? ['#F28C0F', 'Elementen nuddar varandra, men går inte in i varandra.']
+    : s.typ === 'nara' ? [ISKV_FARG_B, `Elementen går inte in i varandra i den här versionen. Avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}.`]
+    : ['', _isf.laddar ? 'Letar efter det andra elementet medan modellerna laddas…'
+      : k.kalla === 'nal' || (k.kalla === 'bcf' && !par.saknad) ? (k.fel ? '' : k.kalla === 'bcf' ? 'BCF-filen anger bara det här elementet.' : 'Ärendet anger bara det här elementet.')
+      : iskvSaknasText(par)];
   const sida = (farg, e, namnMc, d, bokstav) => `
     <button ${e ? `onclick="iskvValj('${bokstav}')"` : 'disabled'} title="${e ? 'Markera elementet och se dess egenskaper' : ''}"
             class="w-full text-left flex items-start gap-2 px-3 py-1.5 ${e ? 'hover:bg-ads-gray' : 'opacity-60'}">
@@ -259,29 +264,54 @@ function iskvRitaKort() {
         <span class="block truncate text-[11px] text-ads-muted">${e ? vkEsc([d?.klass, d?.fil].filter(Boolean).join(' · ')) : 'Finns inte i den lätta modellen'}</span>
       </span></button>`;
   const antal = k.par.length;
+  const ensam = !par.b && (k.kalla === 'nal' || (k.kalla === 'bcf' && !par.saknad));
   ruta.innerHTML = ram(`
     <div class="flex items-center gap-2 px-3 py-1.5 border-b border-ads-border/60">
-      <span class="font-semibold text-ads-text">${k.kalla === 'geometri' ? 'Trolig krock' : 'Krock'}</span>
-      ${antal > 1 ? `<span class="flex items-center text-ads-muted"><button onclick="iskvSteg(-1)" class="px-1 hover:text-ads-text" title="Föregående krock i ärendet">‹</button>${_iskv.nr + 1} av ${antal}<button onclick="iskvSteg(1)" class="px-1 hover:text-ads-text" title="Nästa krock i ärendet">›</button></span>` : ''}
+      <span class="font-semibold text-ads-text">Ärendets element</span>
+      ${antal > 1 ? `<span class="flex items-center text-ads-muted"><button onclick="iskvSteg(-1)" class="px-1 hover:text-ads-text" title="Ärendets föregående par av element">‹</button>${_iskv.nr + 1} av ${antal}<button onclick="iskvSteg(1)" class="px-1 hover:text-ads-text" title="Ärendets nästa par av element">›</button></span>` : ''}
       <span class="flex-1"></span>
       <button onclick="iskvVaxlaKort()" class="text-ads-muted hover:text-ads-text" title="${_iskv.hopfalld ? 'Visa mer' : 'Visa mindre'}">${_iskv.hopfalld ? '▾' : '▴'}</button>
     </div>
     ${_iskv.hopfalld ? '' : `
-      <div class="py-1">${sida(ISKV_FARG_A, par.a, par.namnA, par.namn?.[0], 'a')}${sida(ISKV_FARG_B, par.b, par.namnB, par.namn?.[1], 'b')}</div>
-      <div class="px-3 pb-2 text-[11px] text-ads-muted">${lage}
-        ${k.kalla === 'geometri' ? (k.fel ? `Uträknad ur modellen vid nålen. ${felText}` : 'Uträknad ur modellen vid nålen, eftersom clashgruppen saknas eller inte gick att matcha.') : ''}
-        ${k.totalt > antal ? `${k.totalt - antal} av ärendets ${k.totalt} krockar kan inte visas.` : ''}</div>`}
+      <div class="py-1">${sida(ISKV_FARG_A, par.a, par.namnA, par.namn?.[0], 'a')}${ensam ? '' : sida(ISKV_FARG_B, par.b, par.namnB, par.namn?.[1], 'b')}</div>
+      ${lage ? `<div class="px-3 pb-2 flex items-start gap-2 text-ads-text">${prick ? `<span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${prick}"></span>` : ''}<span>${lage}</span></div>` : ''}
+      <div class="px-3 pb-2 text-[11px] text-ads-muted space-y-1">${gomd ? '<div>En av modellerna är dold i listan Modeller, så bara elementets kanter syns.</div>' : ''}
+        ${felText ? `<div>${felText}</div>` : ''}
+        ${k.totalt > antal ? `<div>${k.totalt - antal} av ärendets ${k.totalt} par kan inte visas.</div>` : ''}
+        ${iskvVersionHtml(par)}</div>`}
     <div class="flex items-center gap-2 px-3 py-1.5 border-t border-ads-border/60">
       <span class="text-ads-muted">Omgivning</span>
       <span class="flex border border-ads-border rounded overflow-hidden divide-x divide-ads-border">
         ${Object.entries(ISKV_OMGIVNING).map(([l, t]) => `<button onclick="iskvSattOmgivning('${l}')" class="px-2 py-0.5 ${_isf.omgivning === l ? 'bg-ads-blue text-white' : 'hover:bg-ads-gray'}">${t}</button>`).join('')}
       </span>
       <span class="flex-1"></span>
-      <button onclick="iskvZooma()" class="text-ads-blue hover:underline whitespace-nowrap" title="Närbild på stället där elementen möts">Zooma hit</button>
+      <button onclick="iskvZooma()" class="text-ads-blue hover:underline whitespace-nowrap" title="Närbild på stället där elementen är närmast varandra">Zooma hit</button>
     </div>`);
 }
 
+// Varför det andra elementet inte syns: borttaget ur filen, eller så saknas filen.
+function iskvSaknasText(par) {
+  const fil = par.a ? par.filB : par.filA;
+  const f = fil && ilmFiler(_isf.projektId).find(x => x.ifc.itemId === fil);
+  return f ? `Det andra elementet finns inte kvar i ${vkEsc(f.ifc.namn)}. Det är borttaget eller har fått ett nytt id.`
+    : 'Det andra elementet finns inte i den lätta modellen. Det kan vara borttaget, eller så ingår inte dess IFC-fil.';
+}
+
+// Vilken version av filerna som visas, och om den är nyare än ärendet. Är den äldre
+// finns inget nytt att kontrollera än.
+function iskvVersionHtml(par) {
+  const pid = _isf.projektId, skapat = _isv.aktiv?.skapat || '';
+  const filer = [...new Set([par.a, par.b].filter(Boolean).map(e => e.modelId))].map(id => ilmFiler(pid).find(f => f.ifc.itemId === id)).filter(Boolean);
+  return filer.map(f => {
+    const datum = ilmIfcDatum(pid, f);
+    const jamfor = !datum || !skapat ? '' : Date.parse(datum) > Date.parse(skapat) ? '<span style="color:#15803D">nyare än ärendet</span>' : '<span style="color:#B45309">äldre än ärendet</span>';
+    return `<div>${vkEsc(f.ifc.namn)}: ${[f.ifc.version != null ? `version ${f.ifc.version}` : '', datum ? new Date(datum).toLocaleDateString('sv-SE') : '', jamfor].filter(Boolean).join(', ')}${ilmArInaktuell(pid, f) && !ilmGammaltFormat(f)
+      ? `. <button onclick="ilmOppna('${vkEsc(pid)}')" class="text-ads-blue hover:underline">Nyare version finns i ACC</button>` : ''}</div>`;
+  }).join('');
+}
+
 function iskvForsokIgen() {
+  apsFragaIgen();
   if (_isv.aktiv) _iskr.vila.delete(_isv.aktiv.projektId);
   if (_isv.aktiv) isfGaTillArende(_isv.aktiv, _isv.lank, false, true);
 }

@@ -6,18 +6,28 @@ against this list, one check at a time.
 
 ## Changed 2026-12-22 (this wins over the list below)
 
-Mahdi asked for a viewer that feels like Model Coordination, where **the clash
-is visible** and **the view can be edited with clip planes**, fast to load and
-exact in where it puts issues. That replaces rule 5, rule 3's box is now
+Mahdi asked for a viewer that feels like Model Coordination, where the elements
+of the clash are visible and **the view can be edited with clip planes**, fast to
+load and exact in where it puts issues. That replaces rule 5, rule 3's box is now
 editable, and rule 4's standard view is closer.
 
-- **Clash:** the two elements are red and green and the line where they meet is
-  yellow. They shine through what is in front. The surroundings are shown, faded
-  (default) or hidden. An issue with several clashes can be stepped through.
-- **Which elements:** from the clash group in Model Coordination
-  (`tests/:id/resources`, `issues-krock.js`). Without a group, or if no element
-  matches, the clash is worked out from the geometry at the pin and is called
-  "Trolig krock" (probable clash).
+**The app follows up clashes that already have an issue. It never looks for
+clashes** (Mahdi, 2026-12-22). It shows the elements the issue names, in the
+newest light model, so that a person can judge whether the clash is resolved.
+
+- **Elements:** red and green, with a yellow line where they meet. They shine
+  through what is in front. The surroundings are shown, faded (default) or hidden.
+- **The card** says whether the two elements still go into each other, only touch,
+  or are apart (with the distance), or that one is gone. It also shows the version
+  and date of each model file and whether it is newer than the issue.
+- **Which elements:** from the issue's clash group in Model Coordination
+  (`tests/:id/resources`, `issues-krock.js`), or from a BCF file. Otherwise only
+  the element the pin sits on. No partner is ever guessed.
+- **BCF file** (`issues-bcf.js`, "Öppna BCF"): works without the Issues and Model
+  Coordination services. The file is read in the browser and never sent or saved.
+  The place comes from the elements' own surfaces. The file's camera and cuts are
+  used only if the coordinates check out against the elements. "Kontroll" reports
+  counts only.
 - **Cuts:** a section box (six arrows and a rotate ring) and free planes (move and
   tilt), dragged in the view (`issues-snitt.js`). A new issue resets them.
 - **Controls:** toolbar, view cube, right-click menu and a full-window view with
@@ -25,9 +35,12 @@ editable, and rule 4's standard view is closer.
 - **Loading:** the issue's own models first, the rest afterwards. A clash between
   Revit files loads the IFC with the same file name first; the right IFC is
   remembered in the browser once an element has been found.
-- **No longer clashing:** the card gives the real distance between the surfaces.
 - **Autodesk refuses (403 or 429):** the card says so and offers a retry. The app
-  waits three minutes before it asks again by itself.
+  waits three minutes before it asks again by itself. "Capacity exceeded" pauses
+  every request to that service, also when the issue list is read.
+- **Fewer requests:** the latest comment per issue is kept in the browser and only
+  read again when the issue has changed. Clash groups are read at the first click,
+  not when the model loads.
 
 Tested 2026-12-22 with a made-up building in a local copy, with made-up answers
 from ACC: 33 of 33 clashes landed within about 1 mm across the element, also
@@ -35,6 +48,9 @@ when one file had another map position and was turned 30°. With 24 models and
 93,528 elements the first clash showed with 3 models loaded.
 **Not tested against real clash groups.** The names inside the result files and
 whether the browser may fetch them come from Autodesk's documentation.
+**Not tested against a real BCF export from ACC.** Autodesk documents that it holds
+comments, pictures, selected elements and the camera, for RVT and IFC models, but
+not the BCF version, the coordinates or whether both elements are included.
 
 ## What the view is for
 
