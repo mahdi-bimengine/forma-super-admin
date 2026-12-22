@@ -25,11 +25,13 @@ const _ibcf = {
   laddar:  false,
   sok:     '',
   bas:     null,        // { variant, andel, provade } eller null, se ibcfBas
+  hittade: new Map(),   // ärende-id → { antal, svar }: se ibcfHittade
   krockar: new Map(),   // ärende-id → { antal, svar }: elementen, för så många laddade modeller
   kontroll: null,       // text
 };
 
 const IBCF_MAX_PAR_AV = 6;    // fler element än så visas utan par och omdöme
+const IBCF_MAX_PAR_MS = 4000; // så länge räknas paren innan det första visas
 const IBCF_MAX_DELAR = 200;   // element per ärende som slås upp
 const IBCF_FOT       = 0.3048;
 
@@ -51,7 +53,7 @@ function ibcfStang() {
     _isf.krockar.delete(p.id);
   }
   if (_ibcf.poster.has(_isv.aktiv?.id)) { _isv.aktiv = null; _isv.lank = null; _isv.status = ''; isfRensaArende(); }
-  Object.assign(_ibcf, { pid: null, filer: 0, version: '', arenden: [], poster: new Map(), fel: [], sok: '', bas: null, krockar: new Map(), kontroll: null });
+  Object.assign(_ibcf, { pid: null, filer: 0, version: '', arenden: [], poster: new Map(), fel: [], sok: '', bas: null, hittade: new Map(), krockar: new Map(), kontroll: null });
   if (_is.yta === 'bcf') _is.yta = 'start';
 }
 
@@ -267,19 +269,34 @@ function ibcfPar(post) {
 // Ärendets element, två och två, och hur de ligger mot varandra nu. Bara element
 // som filen anger jämförs. Anger den fler än två visas de par som ligger intill
 // varandra, annars det par som är närmast.
+// Ärendets element som finns i den lätta modellen, med sina lådor. Går fort: ytorna
+// räknas inte på. { hittade: [{ modelId, localId, lada }], saknas, osaker, formlost }
+async function ibcfHittade(post) {
+  const v = _isf.varld, antal = v.fm.list.size, sparat = _ibcf.hittade.get(post.id);
+  if (sparat?.antal === antal) return sparat.svar;
+  const ut = { hittade: [], saknas: 0, osaker: false, formlost: false };
+  for (const d of post.delar.slice(0, IBCF_MAX_DELAR)) {
+    const el = await iskrHitta(d);
+    if (!el) { ut.saknas++; if (d.osaker) ut.osaker = true; continue; }
+    if (ut.hittade.some(h => h.modelId === el.modelId && h.localId === el.localId)) continue;
+    const lada = await v.fm.list.get(el.modelId).getMergedBox([el.localId]);
+    if (lada.isEmpty()) { ut.formlost = true; continue; }
+    ut.hittade.push({ ...el, lada });
+  }
+  if (_isf.varld === v && v.fm.list.size === antal) _ibcf.hittade.set(post.id, { antal, svar: ut });
+  return ut;
+}
+
+function ibcfLadAvstand(a, b) {
+  return Math.sqrt(iskrLadAvstand2([...a.min.toArray(), ...a.max.toArray()], 0, [...b.min.toArray(), ...b.max.toArray()], 0));
+}
+
 async function ibcfKrockar(arende, post) {
   const v = _isf.varld, antal = v.fm.list.size, sparat = _ibcf.krockar.get(post.id);
   if (sparat?.antal === antal) return sparat.svar;
   const ut = { kalla: 'bcf', par: [], totalt: 0, saknas: 0, fel: null, trasigVy: !!post.trasigVy && !post.delar.length };
-  const hittade = [];
-  for (const d of post.delar.slice(0, IBCF_MAX_DELAR)) {
-    const el = await iskrHitta(d);
-    if (!el) { ut.saknas++; if (d.osaker) ut.osaker = true; continue; }
-    if (!await iskrHarForm(el)) { ut.formlost = true; continue; }
-    if (hittade.some(h => h.modelId === el.modelId && h.localId === el.localId)) continue;
-    hittade.push({ ...el, lada: await v.fm.list.get(el.modelId).getMergedBox([el.localId]) });
-  }
-  const formlost = !!ut.formlost;
+  const { hittade, saknas, osaker, formlost } = await ibcfHittade(post);
+  Object.assign(ut, { saknas, osaker, formlost });
   const el = h => ({ modelId: h.modelId, localId: h.localId });
   const par = (a, b, skarning = null) => ({ a: el(a), b: b && el(b), saknad: !b && ut.saknas > 0, formlost: !b && formlost, osaker: !b && !!ut.osaker, dist: null, namnA: '', namnB: '', skarning });
   if (hittade.length === 1) ut.par.push(par(hittade[0], null));
@@ -289,17 +306,24 @@ async function ibcfKrockar(arende, post) {
     const lada = hittade.reduce((l, h) => l.union(h.lada), hittade[0].lada.clone());
     ut.par.push({ ...par(hittade[0], null, { typ: 'halv', lada, mitt: lada.getCenter(new v.THREE.Vector3()) }), flera: hittade.map(el) });
   } else if (hittade.length) {
-    // Alla par. De som går in i varandra först.
-    for (const [i, a] of hittade.entries()) for (const b of hittade.slice(i + 1)) ut.par.push(par(a, b, await iskrSkarning(a, b)));
-    const grad = p => p.skarning.typ === 'inuti' || p.skarning.djupt ? 0 : p.skarning.typ === 'skar' || p.skarning.oppen ? 1 : 2 + (p.skarning.hogst || 0);
-    ut.par.sort((x, y) => grad(x) - grad(y));
+    // Alla par. De som går in i varandra först. Bara par vars lådor möts räknas
+    // direkt, och i högst IBCF_MAX_PAR_MS; de andra räknas när de visas (iskrPlats).
+    const alla = hittade.flatMap((a, i) => hittade.slice(i + 1).map(b => ({ p: par(a, b), a, b, d: ibcfLadAvstand(a.lada, b.lada) }))).sort((x, y) => x.d - y.d);
+    const start = performance.now();
+    for (const x of alla) {
+      if (x.d > 0) break;
+      if (performance.now() - start > IBCF_MAX_PAR_MS) { ut.oraknat = true; break; }
+      x.p.skarning = await iskrSkarning(x.a, x.b);
+    }
+    const grad = ({ p, d }) => { const s = p.skarning; return !s ? 2 + d : s.typ === 'inuti' || s.djupt ? 0 : s.typ === 'skar' || s.oppen ? 1 : 2 + s.hogst; };
+    ut.par = alla.sort((x, y) => grad(x) - grad(y)).map(x => x.p);
   }
   ut.totalt = ut.par.length || post.delar.length;
   if (post.delar.length > 2) ut.notis = [
     `BCF-filen anger ${post.delar.length} element.`,
     hittade.length < post.delar.length ? `${hittade.length} av dem kan visas.` : '',
     post.delar.length > IBCF_MAX_DELAR ? `Bara de första ${IBCF_MAX_DELAR} har slagits upp.` : '',
-    hittade.length > IBCF_MAX_PAR_AV || hittade.length < 2 ? '' : hittade.length === 2 ? '' : 'Alla par visas, de som går in i varandra först.',
+    hittade.length > IBCF_MAX_PAR_AV || hittade.length < 3 ? '' : ut.oraknat ? 'Alla par visas. Gå igenom dem: alla hann inte räknas innan listan ordnades.' : 'Alla par visas, de som går in i varandra först.',
   ].filter(Boolean).join(' ');
   if (_isf.varld === v && v.fm.list.size === antal) _ibcf.krockar.set(post.id, { antal, svar: ut });
   return ut;
@@ -400,6 +424,22 @@ function ibcfHalvVinkel(kamera) {
 
 // Väljer hur koordinaterna är skrivna: det sätt där flest kameror tittar på sitt
 // ärendes element. Svaret gäller hela filen, och räknas om när modellerna ändras.
+// Lådan där de två element som ligger närmast varandra möts. Har ärendet bara ett
+// känt element är det hela dess låda.
+function ibcfMotet(hittade) {
+  if (hittade.length === 1) return { lada: hittade[0].lada, ensam: true };
+  let bast = null;
+  hittade.forEach((a, i) => hittade.slice(i + 1).forEach(b => { const d = ibcfLadAvstand(a.lada, b.lada); if (!bast || d < bast.d) bast = { a: a.lada, b: b.lada, d }; }));
+  const { a, b } = bast, lada = a.clone();
+  // Snittet av lådorna, eller gapet mellan dem där de inte når varandra.
+  for (const k of ['x', 'y', 'z']) {
+    const lo = Math.max(a.min[k], b.min[k]), hi = Math.min(a.max[k], b.max[k]);
+    lada.min[k] = Math.min(lo, hi);
+    lada.max[k] = Math.max(lo, hi);
+  }
+  return { lada, ensam: false };
+}
+
 async function ibcfBas() {
   const v = _isf.varld, antal = v.fm.list.size;
   if (_ibcf.bas?.antal === antal) return _ibcf.bas.variant ? _ibcf.bas : null;
@@ -408,22 +448,23 @@ async function ibcfBas() {
   const prov = [];
   for (let i = 0; i < alla.length; i += steg) {
     const post = alla[Math.floor(i)];
-    const par = (await ibcfKrockar(null, post)).par[0];
-    if (!par || par.flera) continue;
-    const fil = ilmFiler(_isf.projektId).find(f => f.ifc.itemId === par.a.modelId);
-    const s = await iskrPlats(par);
-    if (fil && s) prov.push({ post, fil, s });
+    // Bara lådorna: att räkna på ytorna i så många ärenden tar för lång tid.
+    const { hittade } = await ibcfHittade(post);
+    if (_isf.varld !== v) return null;
+    if (!hittade.length || hittade.length > IBCF_MAX_PAR_AV) continue;
+    const fil = ilmFiler(_isf.projektId).find(f => f.ifc.itemId === hittade[0].modelId);
+    if (fil) prov.push({ post, fil, ...ibcfMotet(hittade) });
   }
   // Snävt, så att kameror som råkar titta åt rätt håll inte räcker.
   const grans = (prov.length < 3 ? 15 : 25) * Math.PI / 180;
   let bast = null;
   for (const [i, variant] of IBCF_VARIANTER.entries()) {
     let ratt = 0, vinklar = 0, ser = 0;
-    for (const { post, fil, s } of prov) {
+    for (const { post, fil, lada, ensam } of prov) {
       const kamera = ibcfKamera(post, { variant, fil });
       if (!kamera) continue;
       // Är bara ett element känt räcker det att kameran ser någon del av det.
-      const p = s.typ === 'halv' ? ibcfNarmastBlicken(s.lada, kamera) : s.mitt;
+      const p = ensam ? ibcfNarmastBlicken(lada, kamera) : lada.getCenter(kamera.oga.clone());
       const vinkel = ibcfVinkel(kamera, p), avstand = kamera.oga.distanceTo(p);
       if (vinkel <= ibcfHalvVinkel(kamera)) ser++;
       if (vinkel <= grans && avstand < 300) { ratt++; vinklar += vinkel; }

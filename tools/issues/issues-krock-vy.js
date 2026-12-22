@@ -256,7 +256,7 @@ function iskvRitaKort() {
     : s.typ === 'skar' && s.djupt ? [ISKV_FARG_A, 'Elementen går fortfarande in i varandra. Den gula linjen visar var.']
     : s.typ === 'inuti' ? [ISKV_FARG_A, 'Det ena elementet ligger fortfarande helt inne i det andra.']
     : s.typ === 'skar' && s.djupt === null ? ['', 'Elementens ytor möts, men det går inte att avgöra om de går in i varandra eller bara nuddar.']
-    : s.oppen ? ['', `Elementens ytor möts inte (avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}), men det ena ligger inne i det andra. Det andra är en öppen yta utan tjocklek i modellen, så det går inte att avgöra om de går in i varandra.`]
+    : s.oppen ? ['', `Elementens ytor möts inte (avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}), men det ena ligger inne i det andra. Det andra är inte helt slutet i modellen (en yta utan tjocklek, eller hål i formen), så det går inte att avgöra om de går in i varandra.`]
     : s.typ === 'skar' || (s.typ === 'nara' && s.avstand !== null && s.avstand < 0.0005) ? ['#F28C0F', 'Elementen nuddar varandra, men går inte in i varandra.']
     : s.typ === 'nara' ? [ISKV_FARG_B, `Elementen går inte in i varandra i den här versionen. Avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}.`]
     : par.flera ? ['', 'Ärendet har för många element för att veta vilka som hör ihop. De visas utan omdöme.']
@@ -316,7 +316,7 @@ function iskvSaknasText(par) {
 // finns inget nytt att kontrollera än.
 function iskvVersionHtml(par) {
   const pid = _isf.projektId, skapat = _isv.aktiv?.skapat || '';
-  const filer = [...new Set([par.a, par.b].filter(Boolean).map(e => e.modelId))].map(id => ilmFiler(pid).find(f => f.ifc.itemId === id)).filter(Boolean);
+  const filer = [...new Set((par.flera || [par.a, par.b]).filter(Boolean).map(e => e.modelId))].map(id => ilmFiler(pid).find(f => f.ifc.itemId === id)).filter(Boolean);
   return filer.map(f => {
     const datum = ilmIfcDatum(pid, f);
     const jamfor = !datum || !skapat ? '' : Date.parse(datum) > Date.parse(skapat) ? '<span style="color:#15803D">nyare än ärendet</span>' : '<span style="color:#B45309">äldre än ärendet</span>';
