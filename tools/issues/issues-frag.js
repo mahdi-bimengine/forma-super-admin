@@ -36,6 +36,7 @@ const _isf = {
   projektId: null,   // projektet vars modell visas
   fel:       null,   // text om visaren inte gick att starta
   db:        null,   // löfte om webbläsarens modellcache (isfCacheDb)
+  modellNr:  0,         // räknas upp varje gång en modell laddas eller tas bort
   kartRam:   null,      // se isfKartRam: hur filerna ligger mot varandra på kartan
   laddade:   new Map(), // modell-id (IFC-lineage) → { versionId, namn, koord, grupp, farg (den som är lagd på) }
   vantar:    false,     // ett ärende klickades medan modellerna laddades: gå dit efteråt
@@ -305,6 +306,7 @@ async function isfLaddaProjekt(pid) {
         await v.fm.core.disposeModel(id).catch(() => {});
         _iskv.malad.delete(id);
         _isf.laddade.delete(id);
+        _isf.modellNr++;
         andratNu = true;
       }
 
@@ -341,6 +343,7 @@ async function isfLaddaProjekt(pid) {
           const koord = (await modell.getCoordinates().catch(() => null))?.slice(0, 3) || [0, 0, 0];
           _isf.laddade.set(f.ifc.itemId, { versionId: f.frag.versionId, namn: f.ifc.namn, koord, farg: null, synligt: 'allt|' });
           isfPassaIn(modell, f);
+          _isf.modellNr++;
           andratNu = true;
           await isfFargaModeller(pid);
           await isfForsokTidigt(pid);
@@ -495,12 +498,16 @@ function isfPassaIn(modell, f) {
 }
 
 // Hur säkert ligger två modeller mot varandra? 'ja', 'antas' (den ena saknar
-// georeferens men alla andra filer har samma, så den har troligen samma nollpunkt)
-// eller 'nej'.
+// georeferens men alla andra filer har samma, så den har kanske samma nollpunkt)
+// eller 'nej'. Ligger de mer än ISF_ANTAS_M isär stämmer antagandet inte.
+const ISF_ANTAS_M = 1e4;
+
 function isfSammaPlats(idA, idB) {
   const a = _isf.laddade.get(idA)?.grupp, b = _isf.laddade.get(idB)?.grupp;
   if (idA === idB || a === b) return 'ja';
-  return Math.min(a, b) === -1 && isfKartRam().lika ? 'antas' : 'nej';
+  if (Math.min(a, b) !== -1 || !isfKartRam().lika) return 'nej';
+  const [p, q] = [idA, idB].map(id => _isf.varld.fm.list.get(id)?.box);
+  return p && q && ibcfLadAvstand(p, q) < ISF_ANTAS_M ? 'antas' : 'nej';
 }
 
 // IFC-filens koordinater (meter) → kartans (meter). Kartans tal står i filens
@@ -584,6 +591,7 @@ async function isfTomVisaren() {
   _isf.visat = null;
   if (v) for (const id of [..._isf.laddade.keys()]) await v.fm.core.disposeModel(id).catch(() => {});
   _isf.laddade.clear();
+  _isf.modellNr++;
   _isf.kartRam = null;
   _isf.laddFel = [];
 }
@@ -1565,6 +1573,7 @@ function isfStang() {
   _isf.projektId = null;
   _isf.fel = null;
   _isf.laddade.clear();
+  _isf.modellNr++;
   _isf.kartRam = null;
   _isf.vantar = false;
   _isf.krockar.clear();
@@ -1598,13 +1607,23 @@ function isfStang() {
 const ISF_CACHE_DB  = 'forma-lattmodell';
 const ISF_CACHE_MAX = 1.5 * 1024 * 1024 * 1024;
 
+// 'frag' har filerna, 'info' deras storlek och när de användes senast. Då behöver
+// inte alla filer läsas för att se hur mycket plats de tar.
 function isfCacheDb() {
   if (!_isf.db) {
     _isf.db = new Promise((klar, fel) => {
-      const r = indexedDB.open(ISF_CACHE_DB, 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('frag', { keyPath: 'nyckel' });
-      r.onsuccess = () => klar(r.result);
+      const r = indexedDB.open(ISF_CACHE_DB, 2);
+      r.onupgradeneeded = () => {
+        for (const n of [...r.result.objectStoreNames]) r.result.deleteObjectStore(n);
+        for (const n of ['frag', 'info']) r.result.createObjectStore(n, { keyPath: 'nyckel' });
+      };
+      r.onsuccess = () => {
+        r.result.onversionchange = () => { r.result.close(); _isf.db = null; };
+        klar(r.result);
+      };
       r.onerror = () => fel(r.error);
+      // En annan flik har en äldre version öppen: hämta ur ACC så länge.
+      r.onblocked = () => fel(new Error('modellcachen är upptagen'));
     });
     _isf.db.catch(() => { _isf.db = null; });
   }
@@ -1613,9 +1632,9 @@ function isfCacheDb() {
 
 function isfCacheTx(lage, gor) {
   return isfCacheDb().then(db => new Promise((klar, fel) => {
-    const tx = db.transaction('frag', lage);
-    const ut = gor(tx.objectStore('frag'));
-    tx.oncomplete = () => klar(ut?.result ?? ut);
+    const tx = db.transaction(['frag', 'info'], lage);
+    const ut = gor(tx.objectStore('frag'), tx.objectStore('info'));
+    tx.oncomplete = () => klar(ut instanceof IDBRequest ? ut.result : ut);
     tx.onerror = () => fel(tx.error);
     tx.onabort = () => fel(tx.error);
   }));
@@ -1623,23 +1642,25 @@ function isfCacheTx(lage, gor) {
 
 async function isfCacheHamta(nyckel) {
   const post = await isfCacheTx('readonly', s => s.get(nyckel));
-  if (!post) return null;
-  isfCacheTx('readwrite', s => s.put({ ...post, anvand: Date.now() })).catch(() => {});
+  if (!post?.bytes?.byteLength) return null;
+  isfCacheTx('readwrite', (s, info) => info.put({ nyckel, storlek: post.bytes.byteLength, anvand: Date.now() })).catch(() => {});
   return new Uint8Array(post.bytes);
 }
 
 async function isfCacheSpara(nyckel, bytes) {
-  const alla = await isfCacheTx('readonly', s => s.getAll());
-  let summa = bytes.byteLength + alla.reduce((s, p) => s + (p.nyckel === nyckel ? 0 : p.storlek || 0), 0);
+  // Kopian tas direkt: visaren tar över bytes så fort modellen läses in.
+  const kopia = bytes.slice().buffer;
+  const alla = await isfCacheTx('readonly', (s, info) => info.getAll());
+  let summa = kopia.byteLength + alla.reduce((s, p) => s + (p.nyckel === nyckel ? 0 : p.storlek || 0), 0);
   const bort = [];
   for (const p of alla.filter(p => p.nyckel !== nyckel).sort((a, b) => (a.anvand || 0) - (b.anvand || 0))) {
     if (summa <= ISF_CACHE_MAX) break;
     bort.push(p.nyckel);
     summa -= p.storlek || 0;
   }
-  const kopia = bytes.slice().buffer;
-  await isfCacheTx('readwrite', s => {
-    for (const k of bort) s.delete(k);
-    s.put({ nyckel, bytes: kopia, storlek: kopia.byteLength, anvand: Date.now() });
+  await isfCacheTx('readwrite', (s, info) => {
+    for (const k of bort) { s.delete(k); info.delete(k); }
+    s.put({ nyckel, bytes: kopia });
+    info.put({ nyckel, storlek: kopia.byteLength, anvand: Date.now() });
   });
 }

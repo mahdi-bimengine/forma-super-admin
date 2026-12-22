@@ -256,6 +256,7 @@ function iskvRitaKort() {
   // [färg, text]: rött = går in i varandra, gult = nuddar, grönt = går inte in i varandra.
   const [prick, lage] = !s ? ['', '']
     : plats === 'nej' ? ['', iskvPlatsText(par)]
+    : plats === 'antas' && iskrOmdome(par) !== 'in' ? ['', `Det går inte att avgöra om elementen går in i varandra. ${iskvUtanKarta(par)} saknar georeferens. Har filen samma nollpunkt som de andra går de inte in i varandra.`]
     : s.typ === 'skar' && s.djupt ? [ISKV_FARG_A, 'Elementen går fortfarande in i varandra. Den gula linjen visar var.']
     : s.typ === 'inuti' ? [ISKV_FARG_A, 'Det ena elementet ligger fortfarande helt inne i det andra.']
     : s.typ === 'skar' && s.djupt === null ? ['', 'Elementens ytor möts, men det går inte att avgöra om de går in i varandra eller bara nuddar.']
@@ -289,7 +290,7 @@ function iskvRitaKort() {
       ${lage ? `<div class="px-3 pb-2 flex items-start gap-2 text-ads-text">${prick ? `<span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${prick}"></span>` : ''}<span>${lage}</span></div>` : ''}
       <div class="px-3 pb-2 text-[11px] text-ads-muted space-y-1">${gomd ? '<div>En av modellerna är dold i listan Modeller, så bara elementets kanter syns.</div>' : ''}
         ${felText ? `<div>${felText}</div>` : ''}
-        ${plats === 'antas' ? `<div>${iskvUtanKarta(par)} saknar georeferens och antas ha samma nollpunkt som de andra filerna.</div>` : ''}
+        ${plats === 'antas' && iskrOmdome(par) === 'in' ? `<div>${iskvUtanKarta(par)} saknar georeferens och antas ha samma nollpunkt som de andra filerna.</div>` : ''}
         ${k.notis ? `<div>${vkEsc(k.notis)}</div>` : ''}
         ${k.totalt > antal ? `<div>${k.totalt - antal} av ärendets ${k.totalt} par kan inte visas.</div>` : ''}
         ${iskvVersionHtml(par)}</div>`}
@@ -311,7 +312,7 @@ function iskvUtanKarta(par) {
 function iskvPlatsText(par) {
   const utan = iskvUtanKarta(par), namn = [par.a, par.b].map(e => vkEsc(_isf.laddade.get(e.modelId)?.namn || '')).join(' och ');
   return `${namn} går inte att lägga säkert mot varandra, så det går inte att avgöra om elementen går in i varandra. ${utan
-    ? `${utan} saknar georeferens, och de andra filerna har olika.` : 'Deras georeferenser ligger mer än 10 mil isär.'}`;
+    ? isfKartRam().lika ? `${utan} saknar georeferens och hamnar långt från de andra.` : `${utan} saknar georeferens, och de andra filerna har olika.` : 'Deras georeferenser ligger mer än 10 mil isär.'}`;
 }
 
 function iskvOsakerText() {

@@ -55,7 +55,8 @@ whether the browser may fetch them come from Autodesk's documentation.
   frame that does not depend on which file loads first. No verdict is given when one
   of the two files has none and the others differ, or when they lie over 100 km apart.
   If all other files share one map position, the file without is assumed to share
-  their zero point, and the card says so.
+  their zero point. Then only "still overlap" is given, with the assumption stated;
+  "apart" is never said.
 - **"Still overlap" or "touch":** the elements overlap when the surfaces cross by at
   least 2 mm (`ISKR_DJUP_M`) or a 2 mm ball fits inside both. Independent of how the
   elements are rotated. Less than that is shown as touching.

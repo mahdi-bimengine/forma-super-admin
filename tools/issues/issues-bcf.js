@@ -26,7 +26,7 @@ const _ibcf = {
   sok:     '',
   bas:     null,        // { variant, andel, provade } eller null, se ibcfBas
   hittade: new Map(),   // ärende-id → { antal, svar }: se ibcfHittade
-  krockar: new Map(),   // ärende-id → { antal, svar }: elementen, för så många laddade modeller
+  krockar: new Map(),   // ärende-id → { antal, svar }: elementen. antal = _isf.modellNr då
   kontroll: null,       // text
 };
 
@@ -272,7 +272,7 @@ function ibcfPar(post) {
 // Ärendets element som finns i den lätta modellen, med sina lådor. Går fort: ytorna
 // räknas inte på. { hittade: [{ modelId, localId, lada }], saknas, osaker, formlost }
 async function ibcfHittade(post) {
-  const v = _isf.varld, antal = v.fm.list.size, sparat = _ibcf.hittade.get(post.id);
+  const v = _isf.varld, antal = _isf.modellNr, sparat = _ibcf.hittade.get(post.id);
   if (sparat?.antal === antal) return sparat.svar;
   const ut = { hittade: [], saknas: 0, osaker: false, formlost: false };
   for (const d of post.delar.slice(0, IBCF_MAX_DELAR)) {
@@ -283,7 +283,7 @@ async function ibcfHittade(post) {
     if (lada.isEmpty()) { ut.formlost = true; continue; }
     ut.hittade.push({ ...el, lada });
   }
-  if (_isf.varld === v && v.fm.list.size === antal) _ibcf.hittade.set(post.id, { antal, svar: ut });
+  if (_isf.varld === v && _isf.modellNr === antal) _ibcf.hittade.set(post.id, { antal, svar: ut });
   return ut;
 }
 
@@ -292,7 +292,7 @@ function ibcfLadAvstand(a, b) {
 }
 
 async function ibcfKrockar(arende, post) {
-  const v = _isf.varld, antal = v.fm.list.size, sparat = _ibcf.krockar.get(post.id);
+  const v = _isf.varld, antal = _isf.modellNr, sparat = _ibcf.krockar.get(post.id);
   if (sparat?.antal === antal) return sparat.svar;
   const ut = { kalla: 'bcf', par: [], totalt: 0, saknas: 0, fel: null, trasigVy: !!post.trasigVy && !post.delar.length };
   const { hittade, saknas, osaker, formlost } = await ibcfHittade(post);
@@ -315,7 +315,8 @@ async function ibcfKrockar(arende, post) {
       if (performance.now() - start > IBCF_MAX_PAR_MS) { ut.oraknat = true; break; }
       x.p.skarning = await iskrSkarning(x.a, x.b);
     }
-    const grad = ({ p, d }) => { const s = p.skarning; return !s ? 2 + d : s.typ === 'inuti' || s.djupt ? 0 : s.typ === 'skar' || s.oppen ? 1 : 2 + s.hogst; };
+    // Går in i varandra, nuddar eller oklart, isär.
+    const grad = ({ p, d }) => !p.skarning ? (isfSammaPlats(p.a.modelId, p.b.modelId) === 'ja' ? 2 + d : 1) : ({ in: 0, nuddar: 1, oklart: 1 })[iskrOmdome(p)] ?? 2 + p.skarning.hogst;
     ut.par = alla.sort((x, y) => grad(x) - grad(y)).map(x => x.p);
   }
   ut.totalt = ut.par.length || post.delar.length;
@@ -325,7 +326,7 @@ async function ibcfKrockar(arende, post) {
     post.delar.length > IBCF_MAX_DELAR ? `Bara de första ${IBCF_MAX_DELAR} har slagits upp.` : '',
     hittade.length > IBCF_MAX_PAR_AV || hittade.length < 3 ? '' : ut.oraknat ? 'Alla par visas. Gå igenom dem: alla hann inte räknas innan listan ordnades.' : 'Alla par visas, de som går in i varandra först.',
   ].filter(Boolean).join(' ');
-  if (_isf.varld === v && v.fm.list.size === antal) _ibcf.krockar.set(post.id, { antal, svar: ut });
+  if (_isf.varld === v && _isf.modellNr === antal) _ibcf.krockar.set(post.id, { antal, svar: ut });
   return ut;
 }
 
@@ -441,22 +442,25 @@ function ibcfMotet(hittade) {
 }
 
 async function ibcfBas() {
-  const v = _isf.varld, antal = v.fm.list.size;
+  const v = _isf.varld, antal = _isf.modellNr;
   if (_ibcf.bas?.antal === antal) return _ibcf.bas.variant ? _ibcf.bas : null;
   const alla = [..._ibcf.poster.values()].filter(p => p.kamera && p.delar.length);
   const steg = Math.max(1, alla.length / IBCF_PROVA);
-  const prov = [];
+  let prov = [];
   for (let i = 0; i < alla.length; i += steg) {
     const post = alla[Math.floor(i)];
     // Bara lådorna: att räkna på ytorna i så många ärenden tar för lång tid.
     const { hittade } = await ibcfHittade(post);
     if (_isf.varld !== v) return null;
     if (!hittade.length || hittade.length > IBCF_MAX_PAR_AV) continue;
-    const fil = ilmFiler(_isf.projektId).find(f => f.ifc.itemId === hittade[0].modelId);
+    // Helst ett element ur en fil med georeferens: den säger var filen ligger på kartan.
+    const filer = hittade.map(h => ilmFiler(_isf.projektId).find(f => f.ifc.itemId === h.modelId));
+    const nr = Math.max(0, filer.findIndex(f => f && isfKarta(f.ifc)));
     // Element i filer som inte går att lägga mot varandra möts inte där lådorna gör det.
-    const samma = hittade.filter(h => isfSammaPlats(h.modelId, hittade[0].modelId) !== 'nej');
-    if (fil) prov.push({ post, fil, ...ibcfMotet(samma) });
+    const samma = hittade.filter(h => isfSammaPlats(h.modelId, hittade[nr].modelId) === 'ja');
+    if (filer[nr]) prov.push({ post, fil: filer[nr], ...ibcfMotet(samma) });
   }
+  if (prov.some(p => isfKarta(p.fil.ifc))) prov = prov.filter(p => isfKarta(p.fil.ifc));
   // Snävt, så att kameror som råkar titta åt rätt håll inte räcker.
   const grans = (prov.length < 3 ? 15 : 25) * Math.PI / 180;
   let bast = null;
@@ -514,7 +518,7 @@ async function ibcfKontrollera() {
   try {
     const v = _isf.varld, poster = [..._ibcf.poster.values()], n = f => poster.filter(f).length;
     const bas = await ibcfBas();
-    const lagen = { skar: 0, inuti: 0, nuddar: 0, isar: 0, oklart: 0 }, hittade = [0, 0, 0];
+    const lagen = { in: 0, nuddar: 0, isar: 0, oklart: 0 }, hittade = [0, 0, 0];
     let medKamera = 0, serElementet = 0, elGuid = 0, elNummer = 0, elSaknas = 0, medSnitt = 0;
     for (const post of poster) {
       for (const d of post.delar) {
@@ -526,7 +530,7 @@ async function ibcfKontrollera() {
       hittade[!par ? 0 : par.b || par.flera ? 2 : 1]++;
       if (!par) continue;
       const s = await iskrPlats(par);
-      if (par.b) lagen[isfSammaPlats(par.a.modelId, par.b.modelId) === 'nej' || (s.typ === 'skar' && s.djupt === null) || s.oppen ? 'oklart' : s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
+      if (par.b) lagen[iskrOmdome(par)]++;
       if (!post.kamera) continue;
       medKamera++;
       const plats = bas && await ibcfPlacera(post);
@@ -539,7 +543,7 @@ async function ibcfKontrollera() {
       `Ärenden med 0 element: ${n(p => !p.delar.length)}, 1 element: ${n(p => p.delar.length === 1)}, 2 element: ${n(p => p.delar.length === 2)}, fler: ${n(p => p.delar.length > 2)}.`,
       `Element i filen: ${poster.reduce((s, p) => s + p.delar.length, 0)}. Hittade med IfcGuid eller UniqueId: ${elGuid}, med Revits nummer: ${elNummer}, hittades inte: ${elSaknas}.`,
       `Ärenden där minst två element hittades: ${hittade[2]}, bara ett: ${hittade[1]}, inget: ${hittade[0]}.`,
-      `Av dem med två: går in i varandra ${lagen.skar + lagen.inuti}, nuddar ${lagen.nuddar}, går inte in i varandra ${lagen.isar}, går inte att avgöra ${lagen.oklart}.`,
+      `Av dem med två: går in i varandra ${lagen.in}, nuddar ${lagen.nuddar}, går inte in i varandra ${lagen.isar}, går inte att avgöra ${lagen.oklart}.`,
       `Med kamera: ${n(p => p.kamera)}. Med snitt: ${n(p => p.snitt.length)}. Med bild: ${n(p => p.bild)}.`,
       `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (av ${_ibcf.bas.provade} provade kameror ser ${_ibcf.bas.ser} sitt element, ${_ibcf.bas.ratt} nära mitten av bilden${bas && bas.provade < 3 ? ', för få för att vara säkert' : ''}).`,
       `Kameran används i ${serElementet} av ${medKamera} ärenden med element, snittet i ${medSnitt}.`,

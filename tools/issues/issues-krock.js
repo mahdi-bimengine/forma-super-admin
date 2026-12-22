@@ -937,6 +937,18 @@ async function iskrKrockar(arende, lank, plats) {
   return ut;
 }
 
+// Svaret i ett ord: 'in' (går in i varandra), 'nuddar', 'isar' eller 'oklart'.
+function iskrOmdome(par) {
+  const s = par.skarning;
+  if (!s || !par.a || !par.b) return 'oklart';
+  const plats = isfSammaPlats(par.a.modelId, par.b.modelId);
+  const svar = s.typ === 'inuti' ? 'in'
+    : s.typ === 'skar' ? (s.djupt === null ? 'oklart' : s.djupt ? 'in' : 'nuddar')
+    : s.oppen ? 'oklart' : s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar';
+  // Antas filerna ha samma nollpunkt får svaret aldrig bli att krocken är löst.
+  return plats === 'nej' || (plats === 'antas' && svar !== 'in') ? 'oklart' : svar;
+}
+
 // Krockens plats räknas ut först när den ska visas.
 async function iskrPlats(par) {
   if (!par.skarning) {
