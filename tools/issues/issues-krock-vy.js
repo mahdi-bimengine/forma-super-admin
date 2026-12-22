@@ -251,12 +251,15 @@ function iskvRitaKort() {
   const s = par.skarning;
   const cm = m => m >= 0.1 ? `${m.toFixed(2).replace('.', ',')} m` : `${Math.max(1, Math.round(m * 1000))} mm`;
   const gomd = [par.a, par.b].some(e => e && _isf.dolda.has(e.modelId));
+  // Filer som inte går att lägga rätt mot varandra ger inget omdöme.
+  const plats = par.a && par.b ? isfSammaPlats(par.a.modelId, par.b.modelId) : 'ja';
   // [färg, text]: rött = går in i varandra, gult = nuddar, grönt = går inte in i varandra.
   const [prick, lage] = !s ? ['', '']
+    : plats === 'nej' ? ['', iskvPlatsText(par)]
     : s.typ === 'skar' && s.djupt ? [ISKV_FARG_A, 'Elementen går fortfarande in i varandra. Den gula linjen visar var.']
     : s.typ === 'inuti' ? [ISKV_FARG_A, 'Det ena elementet ligger fortfarande helt inne i det andra.']
     : s.typ === 'skar' && s.djupt === null ? ['', 'Elementens ytor möts, men det går inte att avgöra om de går in i varandra eller bara nuddar.']
-    : s.oppen ? ['', `Elementens ytor möts inte (avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}), men det ena ligger inne i det andra. Det andra är inte helt slutet i modellen (en yta utan tjocklek, eller hål i formen), så det går inte att avgöra om de går in i varandra.`]
+    : s.oppen ? ['', `Elementens ytor möts inte (avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}), men det ena kan ligga inne i det andra. Det andra är inte helt slutet i modellen (en yta utan tjocklek, eller hål i formen), så det går inte att avgöra om de går in i varandra.`]
     : s.typ === 'skar' || (s.typ === 'nara' && s.avstand !== null && s.avstand < 0.0005) ? ['#F28C0F', 'Elementen nuddar varandra, men går inte in i varandra.']
     : s.typ === 'nara' ? [ISKV_FARG_B, `Elementen går inte in i varandra i den här versionen. Avstånd ${s.avstand === null ? `högst ${cm(s.hogst)}` : cm(s.avstand)}.`]
     : par.flera ? ['', 'Ärendet har för många element för att veta vilka som hör ihop. De visas utan omdöme.']
@@ -286,6 +289,7 @@ function iskvRitaKort() {
       ${lage ? `<div class="px-3 pb-2 flex items-start gap-2 text-ads-text">${prick ? `<span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${prick}"></span>` : ''}<span>${lage}</span></div>` : ''}
       <div class="px-3 pb-2 text-[11px] text-ads-muted space-y-1">${gomd ? '<div>En av modellerna är dold i listan Modeller, så bara elementets kanter syns.</div>' : ''}
         ${felText ? `<div>${felText}</div>` : ''}
+        ${plats === 'antas' ? `<div>${iskvUtanKarta(par)} saknar georeferens och antas ha samma nollpunkt som de andra filerna.</div>` : ''}
         ${k.notis ? `<div>${vkEsc(k.notis)}</div>` : ''}
         ${k.totalt > antal ? `<div>${k.totalt - antal} av ärendets ${k.totalt} par kan inte visas.</div>` : ''}
         ${iskvVersionHtml(par)}</div>`}
@@ -300,6 +304,16 @@ function iskvRitaKort() {
 }
 
 // Varför det andra elementet inte syns: borttaget ur filen, eller så saknas filen.
+function iskvUtanKarta(par) {
+  return [par.a, par.b].map(e => _isf.laddade.get(e.modelId)).filter(x => x?.grupp === -1).map(x => vkEsc(x.namn)).join(' och ');
+}
+
+function iskvPlatsText(par) {
+  const utan = iskvUtanKarta(par), namn = [par.a, par.b].map(e => vkEsc(_isf.laddade.get(e.modelId)?.namn || '')).join(' och ');
+  return `${namn} går inte att lägga säkert mot varandra, så det går inte att avgöra om elementen går in i varandra. ${utan
+    ? `${utan} saknar georeferens, och de andra filerna har olika.` : 'Deras georeferenser ligger mer än 10 mil isär.'}`;
+}
+
 function iskvOsakerText() {
   return 'Elementets Revit-nummer finns i modellen, men ärendet säger inte säkert vilken fil det hör till. Det kan vara fel element, så det visas inte.';
 }

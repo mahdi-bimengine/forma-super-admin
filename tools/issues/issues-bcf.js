@@ -453,7 +453,9 @@ async function ibcfBas() {
     if (_isf.varld !== v) return null;
     if (!hittade.length || hittade.length > IBCF_MAX_PAR_AV) continue;
     const fil = ilmFiler(_isf.projektId).find(f => f.ifc.itemId === hittade[0].modelId);
-    if (fil) prov.push({ post, fil, ...ibcfMotet(hittade) });
+    // Element i filer som inte går att lägga mot varandra möts inte där lådorna gör det.
+    const samma = hittade.filter(h => isfSammaPlats(h.modelId, hittade[0].modelId) !== 'nej');
+    if (fil) prov.push({ post, fil, ...ibcfMotet(samma) });
   }
   // Snävt, så att kameror som råkar titta åt rätt håll inte räcker.
   const grans = (prov.length < 3 ? 15 : 25) * Math.PI / 180;
@@ -524,13 +526,14 @@ async function ibcfKontrollera() {
       hittade[!par ? 0 : par.b || par.flera ? 2 : 1]++;
       if (!par) continue;
       const s = await iskrPlats(par);
-      if (par.b) lagen[(s.typ === 'skar' && s.djupt === null) || s.oppen ? 'oklart' : s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
+      if (par.b) lagen[isfSammaPlats(par.a.modelId, par.b.modelId) === 'nej' || (s.typ === 'skar' && s.djupt === null) || s.oppen ? 'oklart' : s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
       if (!post.kamera) continue;
       medKamera++;
       const plats = bas && await ibcfPlacera(post);
       if (plats?.kamera) serElementet++;
       if (plats?.snitt.length) medSnitt++;
     }
+    const grupper = [..._isf.laddade.values()].map(x => x.grupp);
     _ibcf.kontroll = [
       `BCF-version: ${_ibcf.version || 'anges inte'}. Ärenden: ${poster.length}.`,
       `Ärenden med 0 element: ${n(p => !p.delar.length)}, 1 element: ${n(p => p.delar.length === 1)}, 2 element: ${n(p => p.delar.length === 2)}, fler: ${n(p => p.delar.length > 2)}.`,
@@ -540,7 +543,7 @@ async function ibcfKontrollera() {
       `Med kamera: ${n(p => p.kamera)}. Med snitt: ${n(p => p.snitt.length)}. Med bild: ${n(p => p.bild)}.`,
       `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (av ${_ibcf.bas.provade} provade kameror ser ${_ibcf.bas.ser} sitt element, ${_ibcf.bas.ratt} nära mitten av bilden${bas && bas.provade < 3 ? ', för få för att vara säkert' : ''}).`,
       `Kameran används i ${serElementet} av ${medKamera} ärenden med element, snittet i ${medSnitt}.`,
-      `Modeller laddade: ${v.fm.list.size}.`,
+      `Modeller laddade: ${v.fm.list.size}. Med georeferens: ${grupper.filter(g => g === 0).length}, långt från de andra: ${grupper.filter(g => g > 0).length}, utan: ${grupper.filter(g => g === -1).length}. Alla georeferenser lika: ${isfKartRam().lika ? 'ja' : 'nej'}.`,
     ].join('\n');
   } catch (err) {
     _ibcf.kontroll = `Kontrollen avbröts: ${String(err.message || err).slice(0, 160)}`;

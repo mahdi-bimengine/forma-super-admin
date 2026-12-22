@@ -36,7 +36,8 @@ const _isf = {
   projektId: null,   // projektet vars modell visas
   fel:       null,   // text om visaren inte gick att starta
   db:        null,   // löfte om webbläsarens modellcache (isfCacheDb)
-  laddade:   new Map(), // modell-id (IFC-lineage) → { versionId, namn, koord, farg (den som är lagd på) }
+  kartRam:   null,      // se isfKartRam: hur filerna ligger mot varandra på kartan
+  laddade:   new Map(), // modell-id (IFC-lineage) → { versionId, namn, koord, grupp, farg (den som är lagd på) }
   vantar:    false,     // ett ärende klickades medan modellerna laddades: gå dit efteråt
   dolda:     new Set(), // modell-id som användaren har dolt (per webbläsare och projekt, isf-dolda:<id>)
   doldaElement: new Map(), // modell-id → Set med element som användaren har dolt
@@ -309,6 +310,7 @@ async function isfLaddaProjekt(pid) {
 
       const nya = filer.filter(f => !_isf.laddade.has(f.ifc.itemId));
       const forsta = !_isf.laddade.size;
+      if (forsta) _isf.kartRam = null;
       _isf.laddFel = _isf.laddFel.filter(t => !nya.some(f => t.startsWith(f.ifc.namn)));
       _isf.laddning = nya.length ? { klara: 0, totalt: nya.length, namn: '' } : null;
       // Hämtningen går parallellt (det är den som tar tid); inläsningen en i taget.
@@ -438,29 +440,67 @@ function isfOrdna(filer) {
 // Fragments lägger modellerna rätt mot varandra efter deras egna koordinater,
 // men bortser från georeferensen (IfcMapConversion). Har två filer olika
 // georeferens hamnar de då fel mot varandra, fast de stämmer i Model
-// Coordination. Här räknas skillnaden in: modellen vrids och flyttas så att den
-// ligger mot den första med georeferens som den gör på kartan.
+// Coordination. Därför läggs varje fil här, i en ram som inte beror på vilken fil
+// som laddades först: filerna delas i grupper som ligger inom ISF_SAMMA_PLATS_M
+// från varandra på kartan, och varje grupp får en fil som de andra räknas mot.
+// Filer utan georeferens är en egen grupp, i sina egna koordinater.
+const ISF_SAMMA_PLATS_M = 1e5;
+
+// Georeferensen, eller null när den saknas eller bara är nollor (inte ifylld).
+function isfKarta(ifc) {
+  const k = ifc.karta;
+  return k && (k.E || k.N || k.H || k.o || k.a !== 1) ? k : null;
+}
+
+// { refs: [ifc], lika }: gruppernas filer att räkna mot. lika = alla filer med
+// georeferens har samma. Den vanligaste vridningen går först, så att huset står rakt.
+function isfKartRam() {
+  if (_isf.kartRam) return _isf.kartRam;
+  const med = ilmFiler(_isf.projektId).map(f => f.ifc).filter(isfKarta);
+  const vrid = ifc => Math.atan2(ifc.karta.o, ifc.karta.a).toFixed(4);
+  const antal = new Map();
+  for (const x of med) antal.set(vrid(x), (antal.get(vrid(x)) || 0) + 1);
+  med.sort((a, b) => antal.get(vrid(b)) - antal.get(vrid(a)) || (a.itemId < b.itemId ? -1 : 1));
+  const refs = [];
+  for (const x of med) if (!refs.some(r => isfKartAvstand(r, x) < ISF_SAMMA_PLATS_M)) refs.push(x);
+  const lika = med.every(x => isfKartAvstand(med[0], x) < 0.001 && vrid(x) === vrid(med[0]));
+  return _isf.kartRam = { refs, lika, till: null };
+}
+
+function isfKartAvstand(a, b) {
+  const p = [a, b].map(x => new _isf.varld.THREE.Vector3().setFromMatrixPosition(isfKartMatris(x)));
+  return p[0].distanceTo(p[1]);
+}
+
+// Lägger modellen på sin plats. Gruppen sparas i _isf.laddade: 0, 1, … eller -1
+// (utan georeferens).
 function isfPassaIn(modell, f) {
-  const v = _isf.varld;
-  const T = v.THREE;
-  if (!f.ifc.karta) return;
-  const ref = ilmFiler(_isf.projektId).find(x => x.ifc.karta && x.ifc.itemId !== f.ifc.itemId && _isf.laddade.has(x.ifc.itemId));
-  if (!ref) return;
-  const D = isfKartMatris(ref.ifc).invert().multiply(isfKartMatris(f.ifc));
-  const flytt = new T.Vector3().setFromMatrixPosition(D);
-  // Räknas även när de två har samma georeferens: den som laddades först kan ha en
-  // annan, och då har ref redan flyttats från sin vanliga plats.
-  if (flytt.length() > 1e5) { console.warn('Modellvisaren: georeferensen pekar på en annan plats', f.ifc.namn); return; }
+  const T = _isf.varld.THREE, info = _isf.laddade.get(f.ifc.itemId), ram = isfKartRam();
+  let D = new T.Matrix4();
+  info.grupp = -1;
+  if (isfKarta(f.ifc)) {
+    info.grupp = ram.refs.findIndex(r => isfKartAvstand(r, f.ifc) < ISF_SAMMA_PLATS_M);
+    if (info.grupp < 0) info.grupp = ram.refs.push(f.ifc) - 1;   // filen kom till efteråt
+    D = isfKartMatris(ram.refs[info.grupp]).invert().multiply(isfKartMatris(f.ifc));
+    if (isfKartAvstand(ram.refs[0], f.ifc) > 0.001 || Math.abs(D.elements[1]) > 1e-4) ram.lika = false;
+  }
   // IFC har Z uppåt, visaren Y uppåt: (x, y, z) → (x, z, −y).
   const C = new T.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
-  const refModell = v.fm.list.get(ref.ifc.itemId);
-  refModell.object.updateMatrixWorld(true);
-  const M = refModell.object.matrixWorld.clone()
-    .multiply(new T.Matrix4().makeTranslation(..._isf.laddade.get(ref.ifc.itemId).koord))
-    .multiply(C).multiply(D).multiply(C.clone().invert())
-    .multiply(new T.Matrix4().makeTranslation(..._isf.laddade.get(f.ifc.itemId).koord.map(x => -x)));
+  const M = C.clone().multiply(D).multiply(C.clone().invert()).multiply(new T.Matrix4().makeTranslation(...info.koord.map(x => -x)));
+  // Den första filen hamnar vid origo, de andra flyttas lika långt.
+  ram.till ||= new T.Vector3().setFromMatrixPosition(M).negate();
+  M.premultiply(new T.Matrix4().makeTranslation(...ram.till.toArray()));
   M.decompose(modell.object.position, modell.object.quaternion, modell.object.scale);
   modell.object.updateMatrixWorld(true);
+}
+
+// Hur säkert ligger två modeller mot varandra? 'ja', 'antas' (den ena saknar
+// georeferens men alla andra filer har samma, så den har troligen samma nollpunkt)
+// eller 'nej'.
+function isfSammaPlats(idA, idB) {
+  const a = _isf.laddade.get(idA)?.grupp, b = _isf.laddade.get(idB)?.grupp;
+  if (idA === idB || a === b) return 'ja';
+  return Math.min(a, b) === -1 && isfKartRam().lika ? 'antas' : 'nej';
 }
 
 // IFC-filens koordinater (meter) → kartans (meter). Kartans tal står i filens
@@ -544,6 +584,7 @@ async function isfTomVisaren() {
   _isf.visat = null;
   if (v) for (const id of [..._isf.laddade.keys()]) await v.fm.core.disposeModel(id).catch(() => {});
   _isf.laddade.clear();
+  _isf.kartRam = null;
   _isf.laddFel = [];
 }
 
@@ -1524,6 +1565,7 @@ function isfStang() {
   _isf.projektId = null;
   _isf.fel = null;
   _isf.laddade.clear();
+  _isf.kartRam = null;
   _isf.vantar = false;
   _isf.krockar.clear();
   _isf.doldaElement.clear();
