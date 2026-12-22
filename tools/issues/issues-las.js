@@ -502,7 +502,8 @@ function isKommentarerFranLager(arenden) {
 
 function isKommentarerTillLager(arenden) {
   for (const pid of new Set(arenden.map(a => a.projektId))) {
-    const lager = {};
+    // Det som redan är sparat behålls: ofta läses bara några av projektets ärenden.
+    const lager = isvLasVal(`is-kommentarer:${pid}`, {});
     for (const a of arenden) {
       const p = a.projektId === pid && _is.kommentarer.get(a.id);
       if (p) lager[a.id] = [p.uppdaterat, p.senaste && { text: p.senaste.text, avId: p.senaste.avId, tid: p.senaste.tid }];

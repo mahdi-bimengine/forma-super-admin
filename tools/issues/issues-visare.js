@@ -179,7 +179,7 @@ function isvRitaRad() {
       <button onclick="isvSteg(-1)" class="px-1.5 py-0.5 border border-ads-border rounded-l hover:border-ads-blue">‹ Föregående</button>
       <button onclick="isvSteg(1)" class="px-1.5 py-0.5 border border-l-0 border-ads-border rounded-r hover:border-ads-blue">Nästa ›</button>
     </span>
-    <span class="font-semibold text-ads-text">${a ? `#${a.nr}` : ''}</span>
+    <span class="font-semibold text-ads-text">${a ? `#${vkEsc(a.nr)}` : ''}</span>
     <span class="text-ads-muted truncate">${a ? vkEsc(a.rubrik) : 'Klicka på ett ärende i listan.'}</span>
     <span class="${_isv.fel ? 'text-red-700' : 'text-ads-muted'} whitespace-nowrap">${vkEsc(_isv.status || isfStatus())}</span>
     <div class="flex-1"></div>

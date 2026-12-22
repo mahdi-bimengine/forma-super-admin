@@ -260,7 +260,7 @@ function iskoRitaLista() {
       <button data-arende="${vkEsc(a.id)}" class="w-full text-left px-3 py-2 border-b border-ads-border/60 flex gap-2 ${aktiv ? 'bg-ads-blue/10' : 'hover:bg-ads-gray'} ${lage && lage !== 'borta' && !aktiv ? 'opacity-50' : ''}"
               style="${aktiv ? 'box-shadow: inset 3px 0 0 #0696D7' : ''}">
         <span class="shrink-0 mt-1 w-2.5 h-2.5 rounded-full" style="background:${IS_STATUS[a.status]?.farg || '#999'}" title="${vkEsc(isStatusLabel(a.status))}"></span>
-        <span class="min-w-0"><span class="block text-xs"><span class="font-mono text-ads-muted">#${a.nr}</span> <span class="font-medium">${vkEsc(a.rubrik)}</span></span>
+        <span class="min-w-0"><span class="block text-xs"><span class="font-mono text-ads-muted">#${vkEsc(a.nr)}</span> <span class="font-medium">${vkEsc(a.rubrik)}</span></span>
           <span class="block text-[11px] text-ads-muted truncate">${vkEsc([isStatusLabel(a.status), a.tilldelad].filter(Boolean).join(' · '))}</span>
           ${lage ? `<span class="block text-[10px] italic text-ads-muted">${ISV_RADLAGE[lage]}</span>` : ''}</span>
       </button>`;

@@ -775,6 +775,7 @@ async function isfKartlagg(pid) {
   const v = _isf.varld;
   if (!v || _isf.projektId !== pid) return;
   await _isv.placeringar.get(pid)?.catch(() => {});
+  if (_isf.varld !== v) return;
   const filer = ilmFiler(pid).filter(f => v.fm.list.has(f.ifc.itemId));
   const lineages = new Set(filer.map(f => f.ifc.itemId));
   const arenden = isAllaArenden().filter(a => a.projektId === pid && _isv.arenden.get(a.id)).map(a => [a.id, _isv.arenden.get(a.id)]);
@@ -782,12 +783,12 @@ async function isfKartlagg(pid) {
   const lista = [...new Set(guid.values())];
   const hittade = new Set();
   if (lista.length) {
-    for (const f of filer) {
-      const ids = await v.fm.list.get(f.ifc.itemId).getLocalIdsByGuids(lista).catch(() => []);
+    for (const m of filer.map(f => v.fm.list.get(f.ifc.itemId))) {
+      const ids = await m.getLocalIdsByGuids(lista).catch(() => []);
       lista.forEach((g, i) => { if (ids[i] != null) hittade.add(g); });
     }
   }
-  if (_isf.projektId !== pid) return;
+  if (_isf.varld !== v || _isf.projektId !== pid) return;
   _isf.lage = new Map(arenden.map(([id, l]) => [id, lineages.has(isvLineage(l.urn)) || hittade.has(guid.get(id)) ? 'ja' : 'nej']));
   isvRitaRad();
   await ibcfKartlagg(pid);
@@ -891,7 +892,7 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
 
   if (!k) {
     isvSattStatus(plats?.baraVy ? 'Bara platsen visas, med ärendets kamera.' : plats ? (plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.')
-      : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
+      : krock.formlost ? '' : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
     if (!plats) { _isf.lage.set(arende.id, 'nej'); isvRitaRad(); }
     return;
   }

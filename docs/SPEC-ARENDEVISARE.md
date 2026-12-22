@@ -48,6 +48,15 @@ when one file had another map position and was turned 30°. With 24 models and
 93,528 elements the first clash showed with 3 models loaded.
 **Not tested against real clash groups.** The names inside the result files and
 whether the browser may fetch them come from Autodesk's documentation.
+- **When the answer is "unknown":** an element without its own shape (a storey, a
+  building), a removed element, or a Revit number that is found in another file than
+  the issue's gives no verdict. A wrong verdict is worse than none.
+- **"Still overlap" or "touch":** the elements overlap when the surfaces cross by at
+  least 2 mm (`ISKR_DJUP_M`) or a 2 mm ball fits inside both. Independent of how the
+  elements are rotated. Less than that is shown as touching.
+- With more than two elements in a BCF issue the card says how many the file names and
+  which pairs are shown.
+
 **Not tested against a real BCF export from ACC.** Autodesk documents that it holds
 comments, pictures, selected elements and the camera, for RVT and IFC models, but
 not the BCF version, the coordinates or whether both elements are included.

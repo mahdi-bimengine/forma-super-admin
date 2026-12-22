@@ -29,7 +29,7 @@ const _ibcf = {
   kontroll: null,       // text
 };
 
-const IBCF_MAX_DELAR = 12;    // element per ärende som jämförs med varandra
+const IBCF_MAX_DELAR = 200;   // element per ärende som slås upp
 const IBCF_FOT       = 0.3048;
 
 function ibcfVisas() {
@@ -72,8 +72,10 @@ async function ibcfOppna(filer) {
   let version = '';
   try {
     for (const f of filer) {
-      try { version = await ibcfLasZip(await JSZip.loadAsync(f), poster) || version; }
-      catch (err) { fel.push(`Filen gick inte att läsa som BCF: ${String(err.message || err).slice(0, 120)}`); }
+      const trasiga = [];
+      try { version = await ibcfLasZip(await JSZip.loadAsync(f), poster, trasiga) || version; }
+      catch { fel.push('Filen gick inte att läsa. Är det en BCF-fil?'); }
+      if (trasiga.length) fel.push(`${trasiga.length} ${trasiga.length === 1 ? 'ärende' : 'ärenden'} i filen gick inte att läsa och visas inte (${[...new Set(trasiga)].join(', ').slice(0, 120)}).`);
     }
   } finally { _ibcf.laddar = false; }
   if (!poster.size) { alert(fel[0] || 'Filen innehåller inga BCF-ärenden.'); return; }
@@ -103,24 +105,45 @@ async function ibcfOppna(filer) {
 
 // En BCF-fil är en zip med en mapp per ärende. Ligger det BCF-filer i zip-filen
 // läses de också. Svarar med BCF-versionen.
-async function ibcfLasZip(zip, poster, djup = 0) {
-  const namn = Object.keys(zip.files).filter(n => !zip.files[n].dir);
+async function ibcfLasZip(zip, poster, fel, djup = 0) {
+  const filer = ibcfFiler(zip);
   let version = '';
-  const v = namn.find(n => /(^|\/)bcf\.version$/i.test(n));
-  if (v) version = ibcfXml(await zip.file(v).async('string')).getAttribute('VersionId') || '';
-  for (const n of namn.filter(n => /(^|\/)markup\.bcf$/i.test(n))) {
-    const post = await ibcfTolka(zip, n.slice(0, -'markup.bcf'.length));
-    poster.set(post.id, post);
+  const v = filer.namn.find(n => /(^|\/)bcf\.version$/i.test(n));
+  if (v) try { version = ibcfXml(await filer.text(v)).getAttribute('VersionId') || ''; } catch { /* anges som okänd */ }
+  // Ett trasigt ärende hoppas över, de andra läses.
+  for (const n of filer.namn.filter(n => /(^|\/)markup\.bcf$/i.test(n))) {
+    try {
+      const post = await ibcfTolka(filer, n);
+      poster.set(post.id, post);
+    } catch (err) { fel.push(String(err.message || err)); }
   }
-  if (djup < 2) for (const n of namn.filter(n => /\.(bcf|bcfzip|zip)$/i.test(n) && !/(^|\/)markup\.bcf$/i.test(n))) {
-    version = await ibcfLasZip(await JSZip.loadAsync(await zip.file(n).async('blob')), poster, djup + 1) || version;
+  if (djup < 2) for (const n of filer.namn.filter(n => /\.(bcf|bcfzip|zip)$/i.test(n) && !/(^|\/)markup\.bcf$/i.test(n))) {
+    try { version = await ibcfLasZip(await JSZip.loadAsync(await filer.post(n).async('blob')), poster, fel, djup + 1) || version; }
+    catch (err) { fel.push(String(err.message || err)); }
   }
   return version;
 }
 
+// Filerna i zip-filen. Vissa program skriver sökvägarna med \ eller med andra stora
+// och små bokstäver än i hänvisningarna.
+function ibcfFiler(zip) {
+  const norm = n => n.replace(/\\/g, '/').replace(/^\.?\//, '').toLowerCase();
+  const per = new Map(), namn = [];
+  for (const [n, f] of Object.entries(zip.files)) if (!f.dir) { per.set(norm(n), f); namn.push(n.replace(/\\/g, '/')); }
+  const post = n => per.get(norm(n)) || null;
+  return { namn, post, text: async n => ibcfAvkoda(await post(n).async('uint8array')) };
+}
+
+// XML-text i UTF-8 eller UTF-16, med eller utan markering i början.
+function ibcfAvkoda(b) {
+  const kod = (b[0] === 0xFF && b[1] === 0xFE) || (b[0] === 0x3C && b[1] === 0) ? 'utf-16le'
+    : (b[0] === 0xFE && b[1] === 0xFF) || (b[0] === 0 && b[1] === 0x3C) ? 'utf-16be' : 'utf-8';
+  return new TextDecoder(kod).decode(b);
+}
+
 function ibcfXml(text) {
   const dok = new DOMParser().parseFromString(text.replace(/^\uFEFF/, ''), 'application/xml');
-  if (dok.getElementsByTagName('parsererror').length) throw new Error('filen har trasig XML');
+  if (dok.getElementsByTagName('parsererror').length) throw new Error('trasig XML');
   return dok.documentElement;
 }
 
@@ -141,14 +164,17 @@ function ibcfPunkt(el) {
 }
 
 // Ett ärende: BCF 2.0, 2.1 och 3.0 lägger samma uppgifter på lite olika ställen.
-async function ibcfTolka(zip, mapp) {
-  const rot = ibcfXml(await zip.file(`${mapp}markup.bcf`).async('string'));
+async function ibcfTolka(zip, markup) {
+  const mapp = markup.slice(0, -'markup.bcf'.length);
+  const rot = ibcfXml(await zip.text(markup));
   const t = ibcfBarn(rot, 'Topic')[0];
-  if (!t) throw new Error('ett ärende saknar Topic');
+  if (!t) throw new Error('ärendet saknar innehåll');
   const statusText = t.getAttribute('TopicStatus') || '';
+  // Id och nummer hamnar i sidans kod: bara ofarliga tecken släpps in.
+  const rent = x => String(x || '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 60);
   const post = {
-    id:          `bcf:${t.getAttribute('Guid') || mapp}`,
-    nr:          t.getAttribute('ServerAssignedId') || '',
+    id:          `bcf:${rent(t.getAttribute('Guid')) || rent(mapp) || Math.random().toString(36).slice(2)}`,
+    nr:          rent(t.getAttribute('ServerAssignedId')),
     rubrik:      ibcfText(t, 'Title') || 'Utan rubrik',
     typ:         t.getAttribute('TopicType') || '',
     statusText,
@@ -176,12 +202,13 @@ async function ibcfTolka(zip, mapp) {
   if (!vyer.length) vyer.push({ fil: 'viewpoint.bcfv', bild: 'snapshot.png' });
   let vald = null;
   for (const v of vyer) {
-    const text = v.fil && await zip.file(mapp + v.fil)?.async('string');
-    const vy = text ? ibcfVy(ibcfXml(text)) : { delar: [], kamera: null, snitt: [] };
+    let vy = { delar: [], kamera: null, snitt: [] };
+    if (v.fil && zip.post(mapp + v.fil)) try { vy = ibcfVy(ibcfXml(await zip.text(mapp + v.fil))); } catch { post.trasigVy = true; }
     if (!vald || (!vald.vy.delar.length && vy.delar.length) || (!vald.vy.kamera && !vald.vy.delar.length && vy.kamera)) vald = { v, vy };
   }
   Object.assign(post, vald.vy);
-  post.bild = [vald.v, ...vyer].map(v => v.bild && zip.file(mapp + v.bild)).find(Boolean) || null;
+  for (const d of post.delar) d.filer = post.filer;   // se iskrRattFil
+  post.bild = [vald.v, ...vyer].map(v => v.bild && zip.post(mapp + v.bild)).find(Boolean) || null;
   return post;
 }
 
@@ -193,15 +220,15 @@ function ibcfStatus(text) {
 
 function ibcfVy(rot) {
   const k = ibcfBarn(rot, 'Components')[0];
-  // De valda elementen, annars de färgade, annars de enda som är synliga.
+  // De valda elementen, annars de färgade. Att ett element bara är synligt säger inte
+  // att ärendet handlar om det.
   const kandidater = [
     ibcfBarn(k, 'Selection', 'Component'),
     ibcfBarn(k, 'Component').filter(c => !/^(false|0)$/i.test(c.getAttribute('Selected') || '')),
     [...ibcfBarn(k, 'Coloring', 'Color', 'Component'), ...ibcfBarn(k, 'Coloring', 'Color', 'Components', 'Component')],
-    ibcfBarn(k, 'Visibility').filter(v => /^(false|0)$/i.test(v.getAttribute('DefaultVisibility') || 'false')).flatMap(v => ibcfBarn(v, 'Exceptions', 'Component')),
   ];
   const sett = new Set(), delar = [];
-  for (const c of kandidater.find(l => l.length && l.length <= 200) || []) {
+  for (const c of kandidater.find(l => l.length) || []) {
     const d = { guid: c.getAttribute('IfcGuid') || null, ext: ibcfText(c, 'AuthoringToolId'), namn: '', lineage: null };
     if (!isfArIfcGuid(d.guid)) d.guid = null;
     const nyckel = d.guid || d.ext;
@@ -242,28 +269,39 @@ function ibcfPar(post) {
 async function ibcfKrockar(arende, post) {
   const v = _isf.varld, antal = v.fm.list.size, sparat = _ibcf.krockar.get(post.id);
   if (sparat?.antal === antal) return sparat.svar;
-  const ut = { kalla: 'bcf', par: [], totalt: 0, saknas: 0, fel: null };
+  const ut = { kalla: 'bcf', par: [], totalt: 0, saknas: 0, fel: null, trasigVy: !!post.trasigVy && !post.delar.length };
   const hittade = [];
   for (const d of post.delar.slice(0, IBCF_MAX_DELAR)) {
     const el = await iskrHitta(d);
     if (!el) { ut.saknas++; continue; }
+    if (!await iskrHarForm(el)) { ut.formlost = true; continue; }
     if (hittade.some(h => h.modelId === el.modelId && h.localId === el.localId)) continue;
     hittade.push({ ...el, lada: await v.fm.list.get(el.modelId).getMergedBox([el.localId]) });
   }
+  const formlost = !!ut.formlost;
   const el = h => ({ modelId: h.modelId, localId: h.localId });
-  const par = (a, b, skarning = null) => ({ a: el(a), b: b && el(b), saknad: !b && ut.saknas > 0, dist: null, namnA: '', namnB: '', skarning });
+  const par = (a, b, skarning = null) => ({ a: el(a), b: b && el(b), saknad: !b && ut.saknas > 0, formlost: !b && formlost, dist: null, namnA: '', namnB: '', skarning });
   if (hittade.length === 1) ut.par.push(par(hittade[0], null));
   else if (hittade.length === 2) ut.par.push(par(...hittade));
   else if (hittade.length) {
     const alla = [];
     hittade.forEach((a, i) => hittade.slice(i + 1).forEach(b => alla.push({ a, b, d: Math.sqrt(iskrLadAvstand2([...a.lada.min.toArray(), ...a.lada.max.toArray()], 0, [...b.lada.min.toArray(), ...b.lada.max.toArray()], 0)) })));
     alla.sort((x, y) => x.d - y.d);
-    const intill = alla.filter(x => x.d < 0.05);
+    // Några få element: alla par. Många: paren som ligger intill varandra.
+    const intill = alla.length <= 6 ? alla : alla.filter(x => x.d < 0.05).slice(0, ISKR_MAX_PAR);
     for (const x of intill.length ? intill : alla.slice(0, 1)) ut.par.push(par(x.a, x.b, await iskrSkarning(x.a, x.b)));
-    const grad = p => ({ skar: 0, inuti: 0 })[p.skarning.typ] ?? 1;
+    const grad = p => p.skarning.typ === 'inuti' || p.skarning.djupt ? 0 : p.skarning.typ === 'skar' ? 1 : 2;
     ut.par.sort((x, y) => grad(x) - grad(y));
   }
   ut.totalt = ut.par.length || post.delar.length;
+  // Vid fler än två element har appen valt vilka par som visas: säg det.
+  if (post.delar.length > 2) ut.notis = [
+    `BCF-filen anger ${post.delar.length} element.`,
+    hittade.length < post.delar.length ? `${hittade.length} av dem kan visas.` : '',
+    post.delar.length > IBCF_MAX_DELAR ? `Bara de första ${IBCF_MAX_DELAR} har kontrollerats.` : '',
+    hittade.length < 2 ? '' : hittade.length * (hittade.length - 1) / 2 === ut.par.length ? 'Alla par visas, de som möts först.'
+      : ut.par[0].skarning.typ === 'nara' && ut.par.length === 1 ? 'Paret som är närmast varandra visas.' : `De ${ut.par.length} par som ligger intill varandra visas.`,
+  ].filter(Boolean).join(' ');
   if (_isf.varld === v && v.fm.list.size === antal) _ibcf.krockar.set(post.id, { antal, svar: ut });
   return ut;
 }
@@ -275,8 +313,8 @@ async function ibcfPlacera(post) {
   const bas = await ibcfBas();
   if (!par) {
     // Inget element att visa: platsen kan ändå visas om koordinaterna är
-    // kontrollerade med andra ärenden.
-    const kamera = bas && ibcfKamera(post, bas);
+    // kontrollerade med andra ärenden. Ett eller två kan stämma av en slump.
+    const kamera = bas?.provade >= 3 && ibcfKamera(post, bas);
     if (!kamera) return null;
     const punkt = kamera.oga.clone().add(kamera.mal.clone().sub(kamera.oga).normalize().multiplyScalar(5));
     return { modelId: null, localId: null, punkt, elementLada: null, kamera, exakt: false, vyOk: true, snitt: ibcfSnitt(post, bas, punkt), baraVy: true };
@@ -377,6 +415,8 @@ async function ibcfBas() {
     const s = await iskrPlats(par);
     if (fil && s) prov.push({ post, fil, s });
   }
+  // Snävt, så att kameror som råkar titta åt rätt håll inte räcker.
+  const grans = (prov.length < 3 ? 15 : 25) * Math.PI / 180;
   let bast = null;
   for (const [i, variant] of IBCF_VARIANTER.entries()) {
     let ratt = 0, vinklar = 0;
@@ -386,7 +426,7 @@ async function ibcfBas() {
       // Är bara ett element känt räcker det att kameran ser någon del av det.
       const p = s.typ === 'halv' ? ibcfNarmastBlicken(s.lada, kamera) : s.mitt;
       const vinkel = ibcfVinkel(kamera, p), avstand = kamera.oga.distanceTo(p);
-      if (vinkel <= ibcfHalvVinkel(kamera) && avstand < 300) { ratt++; vinklar += vinkel; }
+      if (vinkel <= grans && avstand < 300) { ratt++; vinklar += vinkel; }
     }
     if (!ratt) continue;
     const andel = ratt / prov.length, poang = andel * 10 - vinklar / ratt * 2 - i * 0.01;
@@ -443,7 +483,7 @@ async function ibcfKontrollera() {
       hittade[!par ? 0 : par.b ? 2 : 1]++;
       if (!par) continue;
       const s = await iskrPlats(par);
-      if (par.b) lagen[s.typ === 'skar' && s.djup < 0.002 ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
+      if (par.b) lagen[s.typ === 'skar' && !s.djupt ? 'nuddar' : s.typ === 'nara' ? (s.avstand !== null && s.avstand < 0.0005 ? 'nuddar' : 'isar') : s.typ]++;
       if (!post.kamera) continue;
       medKamera++;
       const plats = bas && await ibcfPlacera(post);
@@ -457,7 +497,7 @@ async function ibcfKontrollera() {
       `Ärenden där minst två element hittades: ${hittade[2]}, bara ett: ${hittade[1]}, inget: ${hittade[0]}.`,
       `Av dem med två: går in i varandra ${lagen.skar + lagen.inuti}, nuddar ${lagen.nuddar}, går inte in i varandra ${lagen.isar}.`,
       `Med kamera: ${n(p => p.kamera)}. Med snitt: ${n(p => p.snitt.length)}. Med bild: ${n(p => p.bild)}.`,
-      `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (${_ibcf.bas.ratt} av ${_ibcf.bas.provade} provade kameror tittar på sitt element).`,
+      `Koordinater: ${bas ? bas.variant.namn : 'gick inte att bekräfta, så filens kameror och snitt används inte'} (${_ibcf.bas.ratt} av ${_ibcf.bas.provade} provade kameror tittar på sitt element${bas && bas.provade < 3 ? ', för få för att vara säkert' : ''}).`,
       `Kameran används i ${serElementet} av ${medKamera} ärenden med element, snittet i ${medSnitt}.`,
       `Modeller laddade: ${v.fm.list.size}.`,
     ].join('\n');
