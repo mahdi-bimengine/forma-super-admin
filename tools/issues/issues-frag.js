@@ -957,7 +957,8 @@ async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
   // någon annanstans, och bara om användaren inte själv har tagit över.
   const fel = !_isf.flogTill || _isf.flogTill.distanceTo(k.mitt) > 0.25;
   if (!_isf.snittRort && !plats?.exakt && !plats?.vyOk && (!stilla || (fel && !_isf.kameraRort))) isfTillKrock(k);
-  isvSattStatus(k.typ === 'halv' && krock.kalla === 'mc' ? 'Bara det ena av elementen finns i den lätta modellen.' : '');
+  const [par] = krock.par;
+  isvSattStatus(krock.kalla === 'mc' && !(par.a && par.b) && !par.formlost ? 'Bara det ena av elementen finns i den lätta modellen.' : '');
 }
 
 // Kamera, snitt och markör till krocken.
