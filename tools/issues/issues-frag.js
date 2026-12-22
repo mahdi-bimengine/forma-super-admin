@@ -19,9 +19,14 @@
 // webbläsaren (IndexedDB, nyckel = filens versions-id i ACC), så en andra
 // öppning hämtar inget.
 //
-// Verktyg (isfRitaVerktyg): snitt (en låda av sex plan som går att dra, eller
-// fria plan med dubbelklick), mätning (dubbelklick på två punkter, fäster mot
-// hörn och kanter) och egenskaper (klick på ett element).
+// Det klickade ärendets egna modeller laddas först och vyn går dit så snart de är
+// inne; resten kommer efter. Det snittet skär bort hoppar Fragments över helt.
+//
+// Hör ihop med:
+//   issues-krock.js       vilka element som krockar och exakt var
+//   issues-krock-vy.js    färgerna, skärningslinjen och kortet uppe till vänster
+//   issues-snitt.js       snittlådan och snittplanen som går att dra
+//   issues-kontroller.js  verktygsraden, vykuben, högerklicksmenyn och Stor vy
 
 const _isf = {
   bibliotek: null,   // löfte om { THREE, OBC, FRAGS }
@@ -31,36 +36,43 @@ const _isf = {
   projektId: null,   // projektet vars modell visas
   fel:       null,   // text om visaren inte gick att starta
   db:        null,   // löfte om webbläsarens modellcache (isfCacheDb)
-  laddade:   new Map(), // modell-id (IFC-lineage) → { versionId, namn, koord, farg (den som är lagd på) }
+  modellNr:  0,         // räknas upp varje gång en modell laddas eller tas bort
+  kartRam:   null,      // se isfKartRam: hur filerna ligger mot varandra på kartan
+  laddade:   new Map(), // modell-id (IFC-lineage) → { versionId, namn, koord, grupp, farg (den som är lagd på) }
   vantar:    false,     // ett ärende klickades medan modellerna laddades: gå dit efteråt
   dolda:     new Set(), // modell-id som användaren har dolt (per webbläsare och projekt, isf-dolda:<id>)
-  modellMeny: false,    // listan Modeller ovanför verktygsraden är öppen
-  behall:    new Map(), // modell-id → Set med element som inte tonas ner (isfTonaNer)
+  doldaElement: new Map(), // modell-id → Set med element som användaren har dolt
+  isolerade: null,      // modell-id → Set med element som visas ensamma, eller null
+  isolerNr:  0,
   laddar:    false,
   laddaIgen: false,
   laddning:  null,   // { klara, totalt, namn } medan modeller hämtas
   laddFel:   [],     // texter om modeller som inte gick att ladda
   // Verktygen.
-  snitt:     null,   // null, 'lada' eller 'plan'
+  snittArende: null, // { lada } eller { plan }: snittet ärendet öppnades med (isfAterstallSnitt)
+  snittRort: false,  // användaren har ändrat snittet sedan dess
   mat:       false,
   egenskaper: isvLasVal('isf-egenskaper', false),
   vald:      null,   // { modelId, localId }
-  meny:      false,  // snittmenyn är öppen
   // Ärendena i modellen (isfGaTillArende).
   platser:   new Map(), // ärende-id → plats (isfPlacera) eller null; töms när modellerna ändras
   lage:      new Map(), // ärende-id → 'ja' | 'nej': finns ärendets modell eller element i den lätta modellen
   markor:    null,      // nålen i scenen
-  tonade:    false,     // omgivningen är nedtonad
+  markorSkala: 0.045,
+  tidigt:    { arende: null },   // isfForsokTidigt
+  flogTill:  null,      // punkten vyn senast gick till av sig själv
+  kameraRort: false,    // användaren har flyttat kameran sedan dess
   arendePlan: false,    // planen uppifrån visas (knappen Plan); aldrig första vyn, nollställs vid nytt ärende
-  tona:      isvLasVal('isf-tona2', false),         // tona ner allt utom elementen vid nålen (av från början, Mahdi 2026-11-10)
-  lador:     new Map(), // modell-id → löfte om { ids, boxar } för nedtoningen
+  omgivning: isvLasVal('isf-omgivning', 'tona'),   // 'visa' | 'tona' | 'dolj': allt utom elementen som krockar
+  krockar:   new Map(), // ärende-id → löfte om krockarna (iskrKrockar); töms när modellerna ändras
 };
 
 // Vyn vid ett ärende (docs/SPEC-ARENDEVISARE.md, Mahdi 2026-11-10). Mått i meter.
-const ISF_NARA_M     = 0.3;  // element inom så här långt från nålen hör till ärendet (krockar)
 const ISF_RUM_M      = 6;    // utan sparat snitt skärs en låda så här långt åt varje håll (rummet, 12 m)
 const ISF_PLAN_OVER_M = 1.2; // planens snitt ligger så här högt över ärendet, som en planritning (Mahdi, 2026-11-09)
 const ISF_PLAN_RADIE_M = 15; // planen visar ungefär så här långt runt ärendet; zooma ut för hela våningen
+const ISF_MARKOR = 0.045, ISF_MARKOR_LITEN = 0.018;   // markörens storlek på skärmen
+const ISF_NARA_M     = 3.5;  // utan sparad kamera ryms ungefär så här mycket runt krocken i bilden
 const ISF_EXAKT_M    = 0.5;  // en omräknad nål längre än så från sitt element räknas som fel
 const ISF_SNITT_SLACK_M = 0.5; // ett sparat snitt får inte skära bort ärendets punkt med mer än så
 
@@ -93,56 +105,156 @@ function isfFront() {
   return _isf.front;
 }
 
+let _isfStartNr = 0;
+
 // Startar visaren en gång per öppnad panel.
 function isfStarta() {
   if (_isf.startar) return _isf.startar;
   const behallare = document.getElementById('isv-visare');
   if (!behallare) return Promise.reject(new Error('Modellrutan är stängd.'));
   _isf.fel = null;
+  // Stängs rutan och öppnas igen medan visaren startar gäller bara den sista starten.
+  const nr = ++_isfStartNr;
   _isf.startar = (async () => {
     const { THREE, OBC, FRAGS } = await isfBibliotek();
-    if (!behallare.isConnected) throw new Error('Modellrutan stängdes.');
+    if (nr !== _isfStartNr) throw new Error('Modellrutan stängdes.');
     const components = new OBC.Components();
     const world = components.get(OBC.Worlds).create();
     world.scene = new OBC.SimpleScene(components);
     world.scene.setup();
-    world.scene.three.background = new THREE.Color('#eef1f5');
+    world.scene.three.background = null;   // rutans egen toning syns bakom modellen
+    behallare.style.background = 'linear-gradient(#fdfdfe, #d9e0e8)';
     world.renderer = new OBC.SimpleRenderer(components, behallare);
     world.camera = new OBC.OrthoPerspectiveCamera(components);
     components.init();
     isfStallInMusen(world.camera.controls);
     await world.camera.controls.setLookAt(25, 18, 25, 0, 0, 0, false);
-    components.get(OBC.Grids).create(world);
     components.get(OBC.Raycasters).get(world);
 
     const fm = components.get(OBC.FragmentsManager);
     fm.init(await OBC.FragmentsManager.getWorker());
+    if (nr !== _isfStartNr) { components.dispose(); behallare.replaceChildren(); throw new Error('Modellrutan stängdes.'); }
     // Fragments ritar bara det som syns; efter en kamerarörelse räknas det om.
-    world.camera.controls.addEventListener('rest', () => fm.core.update(true));
+    world.camera.controls.addEventListener('rest', () => isfUppdatera());
     fm.list.onItemSet.add(({ value: model }) => {
       model.useCamera(world.camera.three);
+      // Det som ligger utanför snittet hämtas och ritas inte alls.
+      model.useClippingPlanes(world.renderer.clippingPlanes);
       world.scene.three.add(model.object);
       fm.core.update(true);
     });
 
     const observer = new ResizeObserver(() => {
       if (!behallare.clientWidth || !behallare.clientHeight) return;
+      isfUpplosning(_isf.varld || { world, behallare });
       world.renderer.resize();
       world.camera.updateAspect?.();
       _isf.varld?.etiketter?.storlek();
+      _isf.varld?.rita();
     });
     observer.observe(behallare);
-    _isf.varld = { components, world, fm, behallare, observer, THREE, OBC, FRAGS };
+    _isf.varld = { components, world, fm, behallare, observer, THREE, OBC, FRAGS, over: new THREE.Scene(), rita: () => {} };
+    isfUpplosning(_isf.varld);
+    world.renderer.resize();
+    isfRitaVidBehov(_isf.varld);
+    isfOverlagg(_isf.varld);
+    issKopplaMus(behallare);
     isfKopplaMus(behallare);
+    const kub = document.getElementById('isf-kub');
+    if (kub) iskoSkapaKub(kub);
     return _isf.varld;
   })();
   _isf.startar.catch(err => {
+    if (nr !== _isfStartNr) return;
     console.warn('Modellvisaren', err);
     _isf.startar = null;
     _isf.fel = `Modellvisaren kunde inte starta: ${String(err.message || err).slice(0, 160)}`;
     isvRitaRad();
   });
   return _isf.startar;
+}
+
+// Bilden ritas bara när något ändras: kameran, snittet, musen eller modellen.
+// Fragments lägger in geometri en stund efter en ändring, så det ritas vidare i
+// två sekunder, och därefter två gånger i sekunden som skydd. En stillastående
+// modell belastar alltså varken grafikkort eller batteri.
+const ISF_RITA_EFTER_MS = 2000;
+
+function isfRitaVidBehov(v) {
+  let till = 0, senast = 0, forra = 0, tunga = 0;
+  v.rita = () => { till = performance.now() + ISF_RITA_EFTER_MS; };
+  v.world.renderer.mode = v.OBC.RendererMode.MANUAL;
+  v.world.camera.controls.addEventListener('update', v.rita);
+  v.world.camera.controls.addEventListener('controlstart', () => { _isf.kameraRort = true; });
+  for (const h of ['pointerdown', 'pointermove', 'wheel']) v.behallare.addEventListener(h, v.rita, { passive: true });
+  const varv = nu => {
+    if (_isf.varld !== v) return;
+    // Hinner datorn inte med medan bilden rör sig sänks upplösningen.
+    if (nu < till) tunga = nu - forra > 60 ? tunga + 1 : Math.max(0, tunga - 1);
+    forra = nu;
+    if (tunga > 25 && !v.lagUpplosning) { v.lagUpplosning = true; isfUpplosning(v); v.world.renderer.resize(); }
+    if (nu < till || nu - senast > 500) { v.world.renderer.needsUpdate = true; senast = nu; }
+    requestAnimationFrame(varv);
+  };
+  v.rita();
+  requestAnimationFrame(varv);
+}
+
+// Bilden ritas med dubbel upplösning och skalas ner av webbläsaren. Kanterna blir
+// mjuka, och nedtoningen (Fragments ritar var fjärde bildpunkt) blir en jämn
+// genomskinlighet i stället för ett raster. För stora skärmar och långsamma
+// datorer räcker skärmens egen upplösning.
+const ISF_MAX_PUNKTER = 9e6;
+
+function isfUpplosning(v) {
+  const dpr = window.devicePixelRatio || 1;
+  const yta = v.behallare.clientWidth * v.behallare.clientHeight;
+  const dubbel = !v.lagUpplosning && yta * (2 * dpr) ** 2 <= ISF_MAX_PUNKTER;
+  v.world.renderer.three.setPixelRatio(dubbel ? 2 * dpr : Math.min(dpr, 2));
+}
+
+// Överlagret: handtag, krockens kanter och markören ritas i ett eget varv ovanpå
+// modellen, utan modellens snitt. (Det som ändå ska klippas har egna plan.)
+function isfOverlagg(v) {
+  const r = v.world.renderer;
+  // Ett ljus som följer kameran, så att ytor vända mot den aldrig blir svarta.
+  const ljus = new v.THREE.DirectionalLight('#ffffff', 1.1);
+  v.world.scene.three.add(ljus, ljus.target, new v.THREE.HemisphereLight('#ffffff', '#aab4bf', 0.9));
+  r.onBeforeUpdate.add(() => {
+    const kam = v.world.camera.three;
+    const fram = kam.getWorldDirection(new v.THREE.Vector3());
+    const sida = new v.THREE.Vector3(1, 0, 0).applyQuaternion(kam.quaternion);
+    ljus.position.copy(kam.position).addScaledVector(sida, -20).add(new v.THREE.Vector3(0, 25, 0));
+    ljus.target.position.copy(kam.position).addScaledVector(fram, 60);
+    issPlacera();
+    iskoVridKub();
+  });
+  r.onAfterUpdate.add(() => {
+    if (!v.over.children.length) return;
+    const g = r.three;
+    const { autoClear } = g, plan = g.clippingPlanes;
+    g.autoClear = false;
+    g.clippingPlanes = [];
+    g.clearDepth();
+    g.render(v.over, v.world.camera.three);
+    g.autoClear = autoClear;
+    g.clippingPlanes = plan;
+  });
+}
+
+// Fragments räknar om vad som ska visas, och bilden ritas om.
+async function isfUppdatera() {
+  const v = _isf.varld;
+  if (!v) return;
+  v.rita();
+  await v.fm.core.update(true);
+  v.rita();
+}
+
+// Som isfUppdatera men högst tio gånger i sekunden, för drag i snittet.
+function isfUppdateraSnart() {
+  if (_isf.uppdateraTimer) return;
+  _isf.uppdateraTimer = setTimeout(() => { _isf.uppdateraTimer = null; isfUppdatera(); }, 100);
 }
 
 // ── Projektets modeller ───────────────────────────────────────────────────────
@@ -175,6 +287,7 @@ function isfModellAndrad(projektId) {
 async function isfLaddaProjekt(pid) {
   if (_isf.laddar) { _isf.laddaIgen = true; return; }
   _isf.laddar = true;
+  _isf.tidigt = { ...isfNyttTidigt(_isf.tidigt.arende), par: _isf.tidigt.par };
   let andrat = false;
   try {
     do {
@@ -191,30 +304,49 @@ async function isfLaddaProjekt(pid) {
         if (f && f.frag.versionId === info.versionId) continue;
         if (_isf.vald?.modelId === id) _isf.vald = null;
         await v.fm.core.disposeModel(id).catch(() => {});
+        _iskv.malad.delete(id);
         _isf.laddade.delete(id);
+        _isf.modellNr++;
         andratNu = true;
       }
 
       const nya = filer.filter(f => !_isf.laddade.has(f.ifc.itemId));
       const forsta = !_isf.laddade.size;
+      if (forsta) _isf.kartRam = null;
       _isf.laddFel = _isf.laddFel.filter(t => !nya.some(f => t.startsWith(f.ifc.namn)));
       _isf.laddning = nya.length ? { klara: 0, totalt: nya.length, namn: '' } : null;
-      for (const f of nya) {
+      // Hämtningen går parallellt (det är den som tar tid); inläsningen en i taget.
+      // Vilken fil som är näst på tur avgörs varje gång, så att ett ärende som
+      // klickas under tiden får sina modeller först.
+      const hamtas = new Map();
+      const hamta = f => {
+        if (!hamtas.has(f)) { const l = isfHamtaFrag(pid, f); l.catch(() => {}); hamtas.set(f, l); }
+        return hamtas.get(f);
+      };
+      const kvar = [...nya];
+      while (kvar.length) {
+        isfOrdna(kvar);
+        kvar.slice(0, ISF_PARALLELLA).forEach(hamta);
+        // Den första i ordningen, om inte en annan redan är framme.
+        const f = isfArendetsFil(kvar[0]) ? kvar[0]
+          : await Promise.race(kvar.filter(x => hamtas.has(x)).map(x => hamta(x).then(() => x, () => x)));
+        kvar.splice(kvar.indexOf(f), 1);
         _isf.laddning.namn = f.ifc.namn;
         isvRitaRad();
         try {
-          let bytes = f.frag.versionId ? await isfCacheHamta(f.frag.versionId).catch(() => null) : null;
-          if (!bytes) {
-            bytes = new Uint8Array(await ilmHamtaFil(pid, f.frag.itemId, () => {}));
-            if (f.frag.versionId) isfCacheSpara(f.frag.versionId, bytes).catch(() => {});
-          }
+          const bytes = await hamta(f);
+          hamtas.delete(f);
           if (_isf.projektId !== pid || _isf.varld !== v) return;
-          const modell = await v.fm.core.load(bytes, { modelId: f.ifc.itemId, camera: v.world.camera.three });
+          const modell = await v.fm.core.load(bytes, { modelId: f.ifc.itemId, camera: v.world.camera.three, clippingPlanes: v.world.renderer.clippingPlanes });
           // Hur långt omvandlingen flyttade modellen mot origo (web-ifc:s
           // COORDINATE_TO_ORIGIN), i meter med Y uppåt. Behövs för ärendenas nålar.
           const koord = (await modell.getCoordinates().catch(() => null))?.slice(0, 3) || [0, 0, 0];
-          _isf.laddade.set(f.ifc.itemId, { versionId: f.frag.versionId, namn: f.ifc.namn, koord, farg: null });
+          _isf.laddade.set(f.ifc.itemId, { versionId: f.frag.versionId, namn: f.ifc.namn, koord, farg: null, synligt: 'allt|' });
+          isfPassaIn(modell, f);
+          _isf.modellNr++;
           andratNu = true;
+          await isfFargaModeller(pid);
+          await isfForsokTidigt(pid);
         } catch (err) {
           console.warn('Modellvisaren: ladda', f.ifc.namn, err);
           _isf.laddFel.push(`${f.ifc.namn}: ${String(err.message || err).slice(0, 120)}`);
@@ -228,9 +360,8 @@ async function isfLaddaProjekt(pid) {
         // Modellerna har ändrats: ärendenas placering räknas om.
         andrat = true;
         _isf.platser.clear();
-        _isf.lador.clear();
+        _isf.krockar.clear();
         if (forsta && _isf.laddade.size && !_isv.aktiv) await isfVisaAllt();
-        if (_isf.snitt === 'lada' && !_isv.aktiv) isfSnittlada();
       }
     } while (_isf.laddaIgen);
   } finally {
@@ -247,9 +378,151 @@ async function isfLaddaProjekt(pid) {
   }
   if (andrat) await isfKartlagg(pid);
   if (_isv.aktiv && _isv.aktiv.projektId === pid && (andrat || _isf.vantar)) {
+    // Visas ärendet redan (dess modeller laddades först) flyttas inte kameran igen;
+    // bara krocken räknas om, nu med alla modeller.
+    const redan = !_isf.vantar && _isf.visat === _isv.aktiv.id;
     _isf.vantar = false;
-    isfGaTillArende(_isv.aktiv, _isv.lank);
+    isfGaTillArende(_isv.aktiv, _isv.lank, false, redan);
   }
+}
+
+const ISF_PARALLELLA = 4;   // samtidiga hämtningar
+
+async function isfHamtaFrag(pid, f) {
+  let bytes = f.frag.versionId ? await isfCacheHamta(f.frag.versionId).catch(() => null) : null;
+  if (!bytes) {
+    bytes = new Uint8Array(await ilmHamtaFil(pid, f.frag.itemId, () => {}));
+    if (f.frag.versionId) isfCacheSpara(f.frag.versionId, bytes).catch(() => {});
+  }
+  return bytes;
+}
+
+// Medan modellerna laddas: går det att visa ärendet redan? När nålens modell är
+// inne går vyn dit, och när båda elementen i en krock är inne visas krocken. För
+// en krock mellan Revit-filer går det inte att veta i förväg vilka IFC-filer
+// elementen ligger i, så de letas upp på nytt för varje modell som läses in.
+function isfNyttTidigt(arende) {
+  return { arende, plats: null, krock: null, par: null, sokta: new Set(), hittade: new Set() };
+}
+
+async function isfForsokTidigt(pid) {
+  const a = _isv.aktiv, t = _isf.tidigt;
+  if (!a || a.projektId !== pid || !_isf.laddar || !_isf.varld || t.arende !== a.id || t.krock === a.id) return;
+  // Bara GlobalId, och varje modell bara en gång: sökningen ska inte bromsa laddningen.
+  const forsta = (t.par || []).slice(0, 5);
+  if (forsta.length) for (const m of _isf.varld.fm.list.values()) {
+    if (t.sokta.has(m.modelId)) continue;
+    t.sokta.add(m.modelId);
+    for (const s of forsta.flatMap(p => [p.v, p.h])) {
+      if (t.hittade.has(s) || !iskrGuider(s).length) continue;
+      if ((await m.getLocalIdsByGuids(iskrGuider(s)).catch(() => [])).some(x => x != null)) t.hittade.add(s);
+    }
+  }
+  const krock = forsta.some(p => t.hittade.has(p.v) && t.hittade.has(p.h));
+  if (_isv.aktiv !== a || _isf.tidigt !== t || !_isf.laddar) return;
+  if (!krock && (t.plats === a.id || !isfArendetsModellerInne())) return;
+  t.plats = a.id;
+  if (krock) t.krock = a.id;
+  _isf.vantar = false;
+  _isf.platser.delete(a.id);
+  _isf.krockar.delete(a.id);
+  isfGaTillArende(a, _isv.lank, true, _isf.visat === a.id);
+}
+
+// Hör filen till det klickade ärendet: nålens modell, eller någon av de
+// krockande modellerna när clashgruppen är läst.
+function isfArendetsFil(f) {
+  return !!_isv.aktiv && (f.ifc.itemId === isvLineage(_isv.lank?.urn) || !!_isf.arendetsFiler?.has(f.ifc.itemId));
+}
+
+// Ärendets filer först, sedan de minsta, så att något syns fort.
+function isfOrdna(filer) {
+  filer.sort((a, b) => isfArendetsFil(b) - isfArendetsFil(a) || (a.frag.storlek || 0) - (b.frag.storlek || 0));
+}
+
+// Fragments lägger modellerna rätt mot varandra efter deras egna koordinater,
+// men bortser från georeferensen (IfcMapConversion). Har två filer olika
+// georeferens hamnar de då fel mot varandra, fast de stämmer i Model
+// Coordination. Därför läggs varje fil här, i en ram som inte beror på vilken fil
+// som laddades först: filerna delas i grupper som ligger inom ISF_SAMMA_PLATS_M
+// från varandra på kartan, och varje grupp får en fil som de andra räknas mot.
+// Filer utan georeferens är en egen grupp, i sina egna koordinater.
+const ISF_SAMMA_PLATS_M = 1e5;
+
+// Georeferensen, eller null när den saknas eller bara är nollor (inte ifylld).
+function isfKarta(ifc) {
+  const k = ifc.karta;
+  return k && (k.E || k.N || k.H || k.o || k.a !== 1) ? k : null;
+}
+
+// { refs: [ifc], lika }: gruppernas filer att räkna mot. lika = alla filer med
+// georeferens har samma. Den vanligaste vridningen går först, så att huset står rakt.
+function isfKartRam() {
+  if (_isf.kartRam) return _isf.kartRam;
+  const med = ilmFiler(_isf.projektId).map(f => f.ifc).filter(isfKarta);
+  const vrid = ifc => Math.atan2(ifc.karta.o, ifc.karta.a).toFixed(4);
+  const antal = new Map();
+  for (const x of med) antal.set(vrid(x), (antal.get(vrid(x)) || 0) + 1);
+  med.sort((a, b) => antal.get(vrid(b)) - antal.get(vrid(a)) || (a.itemId < b.itemId ? -1 : 1));
+  const refs = [];
+  for (const x of med) if (!refs.some(r => isfKartAvstand(r, x) < ISF_SAMMA_PLATS_M)) refs.push(x);
+  const lika = med.every(x => isfKartAvstand(med[0], x) < 0.001 && vrid(x) === vrid(med[0]));
+  return _isf.kartRam = { refs, lika, till: null };
+}
+
+function isfKartAvstand(a, b) {
+  const p = [a, b].map(x => new _isf.varld.THREE.Vector3().setFromMatrixPosition(isfKartMatris(x)));
+  return p[0].distanceTo(p[1]);
+}
+
+// Lägger modellen på sin plats. Gruppen sparas i _isf.laddade: 0, 1, … eller -1
+// (utan georeferens).
+function isfPassaIn(modell, f) {
+  const T = _isf.varld.THREE, info = _isf.laddade.get(f.ifc.itemId), ram = isfKartRam();
+  let D = new T.Matrix4();
+  info.grupp = -1;
+  if (isfKarta(f.ifc)) {
+    info.grupp = ram.refs.findIndex(r => isfKartAvstand(r, f.ifc) < ISF_SAMMA_PLATS_M);
+    if (info.grupp < 0) info.grupp = ram.refs.push(f.ifc) - 1;   // filen kom till efteråt
+    D = isfKartMatris(ram.refs[info.grupp]).invert().multiply(isfKartMatris(f.ifc));
+    if (isfKartAvstand(ram.refs[0], f.ifc) > 0.001 || Math.abs(D.elements[1]) > 1e-4) ram.lika = false;
+  }
+  // IFC har Z uppåt, visaren Y uppåt: (x, y, z) → (x, z, −y).
+  const C = new T.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+  const M = C.clone().multiply(D).multiply(C.clone().invert()).multiply(new T.Matrix4().makeTranslation(...info.koord.map(x => -x)));
+  // Den första filen hamnar vid origo, de andra flyttas lika långt.
+  ram.till ||= new T.Vector3().setFromMatrixPosition(M).negate();
+  M.premultiply(new T.Matrix4().makeTranslation(...ram.till.toArray()));
+  M.decompose(modell.object.position, modell.object.quaternion, modell.object.scale);
+  modell.object.updateMatrixWorld(true);
+}
+
+// Hur säkert ligger två modeller mot varandra? 'ja', 'antas' (den ena saknar
+// georeferens men alla andra filer har samma, så den har kanske samma nollpunkt)
+// eller 'nej'. Ligger de mer än ISF_ANTAS_M isär stämmer antagandet inte.
+const ISF_ANTAS_M = 1e4;
+
+function isfSammaPlats(idA, idB) {
+  const a = _isf.laddade.get(idA)?.grupp, b = _isf.laddade.get(idB)?.grupp;
+  if (idA === idB || a === b) return 'ja';
+  if (Math.min(a, b) !== -1 || !isfKartRam().lika) return 'nej';
+  const [p, q] = [idA, idB].map(id => _isf.varld.fm.list.get(id)?.box);
+  return p && q && ibcfLadAvstand(p, q) < ISF_ANTAS_M ? 'antas' : 'nej';
+}
+
+// IFC-filens koordinater (meter) → kartans (meter). Kartans tal står i filens
+// längdenhet, utom när skalan är enhetens omräkning (0,001 för millimeter):
+// då står de i meter.
+function isfKartMatris(ifc) {
+  const T = _isf.varld.THREE;
+  const k = ifc.karta, e = ifc.enhet || 1;
+  const u = isfKartaIMeter(ifc) ? 1 : e;
+  return new T.Matrix4().set(k.a, -k.o, 0, k.E * u, k.o, k.a, 0, k.N * u, 0, 0, 1, k.H * u, 0, 0, 0, 1);
+}
+
+function isfKartaIMeter(ifc) {
+  const e = ifc.enhet || 1;
+  return e !== 1 && Math.abs(ifc.karta.s - e) / e < 0.01;
 }
 
 // Lägger på varje modells färg ur förteckningen (eller tar bort den), bara där
@@ -264,11 +537,6 @@ async function isfFargaModeller(pid) {
     const info = _isf.laddade.get(f.ifc.itemId);
     const modell = v.fm.list.get(f.ifc.itemId);
     if (!info || !modell) continue;
-    const dold = _isf.dolda.has(f.ifc.itemId);
-    if (!!info.dold !== dold) {
-      await modell.setVisible(undefined, !dold).catch(err => console.warn('Modellvisaren: dölj', f.ifc.namn, err));
-      info.dold = dold;
-    }
     const farg = f.farg || null;
     if (info.farg === farg) continue;
     try {
@@ -278,9 +546,36 @@ async function isfFargaModeller(pid) {
     } catch (err) {
       console.warn('Modellvisaren: färg', f.ifc.namn, err);
     }
+    // Krockens färger och markeringen ligger ovanpå modellens färg.
+    const krock = _iskv.farger.get(f.ifc.itemId);
+    if (krock) for (const [id, fg] of krock) await isfFargaElement(f.ifc.itemId, [id], fg);
     if (_isf.vald?.modelId === f.ifc.itemId) await isfMarkera(_isf.vald);
   }
+  await iskvOmgivning();
   isfRitaVerktyg();   // listan Modeller visar färgerna
+}
+
+// Färgar element i en modell. Biblioteket slår ihop färgen med det som redan
+// ligger på elementet, och en modellfärg vinner då. Därför töms elementet först.
+async function isfFargaElement(modelId, ids, farg) {
+  const v = _isf.varld;
+  const m = v?.fm.list.get(modelId);
+  if (!m || !ids.length) return;
+  await m.resetHighlight(ids).catch(() => {});
+  await m.highlight(ids, { color: new v.THREE.Color(farg), renderedFaces: v.FRAGS.RenderedFaces.TWO, opacity: 1, transparent: false }).catch(() => {});
+}
+
+// Tillbaka till krockens färg, annars modellens, annars elementets egen.
+async function isfAterstallFarg(modelId, ids) {
+  const v = _isf.varld;
+  const m = v?.fm.list.get(modelId);
+  if (!m || !ids.length) return;
+  await m.resetHighlight(ids).catch(() => {});
+  const farg = _isf.laddade.get(modelId)?.farg;
+  const krock = _iskv.farger.get(modelId);
+  const vanliga = ids.filter(id => !krock?.has(id));
+  if (farg && vanliga.length) await m.setColor(vanliga, new v.THREE.Color(farg)).catch(() => {});
+  for (const id of ids) if (krock?.has(id)) await isfFargaElement(modelId, [id], krock.get(id));
 }
 
 async function isfTomVisaren() {
@@ -290,9 +585,14 @@ async function isfTomVisaren() {
   _isf.vald = null;
   _isf.platser.clear();
   _isf.lage.clear();
-  _isf.lador.clear();
+  _isf.krockar.clear();
+  _isf.doldaElement.clear();
+  _isf.isolerade = null;
+  _isf.visat = null;
   if (v) for (const id of [..._isf.laddade.keys()]) await v.fm.core.disposeModel(id).catch(() => {});
   _isf.laddade.clear();
+  _isf.modellNr++;
+  _isf.kartRam = null;
   _isf.laddFel = [];
 }
 
@@ -318,7 +618,7 @@ async function isfVisaAllt() {
   const r = Math.max(1, lada.getSize(new v.THREE.Vector3()).length());
   await v.world.camera.controls.setLookAt(mitt.x + r * 0.7, mitt.y + r * 0.55, mitt.z + r * 0.7, mitt.x, mitt.y, mitt.z, false);
   await v.world.camera.controls.fitToBox(lada, false, { paddingTop: 0.5, paddingBottom: 0.5, paddingLeft: 0.5, paddingRight: 0.5 });
-  v.fm.core.update(true);
+  await isfUppdatera();
 }
 
 // Är någon modell laddad i visaren?
@@ -413,24 +713,34 @@ function isfTre(p) {
 //     zonens hörn i Autodesks visare och i web-ifc stämmer på 0,2 mm)
 //   .frag    = web-ifc:s koordinater (meter, Y uppåt) + getCoordinates()
 //   visaren  = .frag + modellens förskjutning (autoCoordinate), matrixWorld
-function isfFranAutodesk(p, offset, fil, modell) {
+function isfFranAutodesk(p, offset, fil, modell, variant = ISF_KARTVARIANTER[0]) {
   const xyz = isfTre(p);
   if (!xyz || xyz.some(n => !Number.isFinite(n))) return null;
   const o = isfTre(offset) || [0, 0, 0];
-  let [x, y, z] = xyz.map((n, i) => n + (Number.isFinite(o[i]) ? o[i] : 0));
-  const k = fil.ifc.karta;
-  if (k) {
-    const dx = x - k.E, dy = y - k.N;
-    [x, y, z] = [(dx * k.a + dy * k.o) / k.s, (-dx * k.o + dy * k.a) / k.s, z - k.H];
-  }
   const e = fil.ifc.enhet || 1;
+  let [x, y, z] = xyz.map((n, i) => (n + (Number.isFinite(o[i]) ? o[i] : 0)) * (variant.meter ? 1 / e : 1));
+  const k = variant.utanKarta ? null : fil.ifc.karta;
+  if (k) {
+    const u = variant.kartaMeter ? 1 / e : 1, s = variant.kartaMeter ? 1 : k.s;
+    const dx = x - k.E * u, dy = y - k.N * u;
+    [x, y, z] = [(dx * k.a + dy * k.o) / s, (-dx * k.o + dy * k.a) / s, z - k.H * u];
+  }
   const [kx, ky, kz] = _isf.laddade.get(modell.modelId)?.koord || [0, 0, 0];
   modell.object.updateMatrixWorld(true);
   return new _isf.varld.THREE.Vector3(x * e + kx, z * e + ky, -y * e + kz).applyMatrix4(modell.object.matrixWorld);
 }
 
+// Filer skriver georeferensen olika: kartans tal i filens längdenhet (som i
+// R&D:s modeller) eller i meter, och nålen kan stå i filens enhet eller i meter.
+// Rätt variant är den där nålen hamnar på sitt eget element (isfPlacera).
+const ISF_KARTVARIANTER = [
+  { kartaMeter: false, meter: false }, { kartaMeter: true, meter: false },
+  { kartaMeter: false, meter: true },  { kartaMeter: true, meter: true },
+];
+
 // Var ärendet sitter i den lätta modellen, eller null om dess modell och element saknas.
 async function isfPlacera(lank) {
+  if (lank.bcf) return ibcfPlacera(lank.bcf);
   const v = _isf.varld;
   const T = v.THREE;
   const filer = ilmFiler(_isf.projektId).filter(f => v.fm.list.has(f.ifc.itemId));
@@ -459,16 +769,21 @@ async function isfPlacera(lank) {
   const ifcNal = fil.ifc.itemId === lineage || isfArIfcGuid(lank.details?.externalId);
   if (ifcNal && lank.details?.position) {
     const vs = lank.details.viewerState || {};
-    const p = isfFranAutodesk(lank.details.position, vs.globalOffset, fil, m);
-    if (p && (!elementLada || elementLada.distanceToPoint(p) <= ISF_EXAKT_M)) {
+    // Den variant som lägger nålen närmast sitt element. Utan element att jämföra
+    // med används standarden, om den hamnar vid modellen.
+    const kontroll = elementLada || m.box.clone().expandByScalar(5);
+    const [bast] = ISF_KARTVARIANTER.map(variant => ({ variant, p: isfFranAutodesk(lank.details.position, vs.globalOffset, fil, m, variant) }))
+      .filter(x => x.p).map(x => ({ ...x, d: kontroll.distanceToPoint(x.p) })).sort((a, b) => a.d - b.d);
+    if (bast && bast.d <= ISF_EXAKT_M) {
+      const { p, variant } = bast;
       punkt = p;
       exakt = true;
-      const oga = isfFranAutodesk(vs.viewport?.eye, vs.globalOffset, fil, m);
-      const mal = isfFranAutodesk(vs.viewport?.target, vs.globalOffset, fil, m);
+      const oga = isfFranAutodesk(vs.viewport?.eye, vs.globalOffset, fil, m, variant);
+      const mal = isfFranAutodesk(vs.viewport?.target, vs.globalOffset, fil, m, variant);
       if (oga && mal && oga.distanceTo(mal) > 1e-6) {
         kamera = { oga, mal, fov: Number(vs.viewport?.fieldOfView) || null, orto: !!vs.viewport?.isOrthographic };
       }
-      snitt = isfSparadeSnitt(vs, fil, m, p);
+      snitt = isfSparadeSnitt(vs, fil, m, p, variant);
     }
   }
   if (!punkt && elementLada) punkt = elementLada.getCenter(new T.Vector3());
@@ -483,7 +798,7 @@ async function isfPlacera(lank) {
 // punkt är något fel (okänt format eller tecken), och då används inget av dem;
 // vyn faller tillbaka på lådan runt ärendet. Inte provat mot ett riktigt ärende
 // med sparat snitt (2026-11-10).
-function isfSparadeSnitt(vs, fil, m, punkt) {
+function isfSparadeSnitt(vs, fil, m, punkt, variant) {
   const ut = [];
   for (const cp of Array.isArray(vs.cutplanes) ? vs.cutplanes : []) {
     const t = Array.isArray(cp) ? cp.map(Number) : cp && typeof cp === 'object' ? [+cp.x, +cp.y, +cp.z, +cp.w] : null;
@@ -493,8 +808,8 @@ function isfSparadeSnitt(vs, fil, m, punkt) {
     if (l2 < 1e-12) continue;
     const l = Math.sqrt(l2);
     const p0 = [-a * d / l2, -b * d / l2, -c * d / l2];
-    const pa = isfFranAutodesk(p0, vs.globalOffset, fil, m);
-    const pb = isfFranAutodesk([p0[0] + a / l, p0[1] + b / l, p0[2] + c / l], vs.globalOffset, fil, m);
+    const pa = isfFranAutodesk(p0, vs.globalOffset, fil, m, variant);
+    const pb = isfFranAutodesk([p0[0] + a / l, p0[1] + b / l, p0[2] + c / l], vs.globalOffset, fil, m, variant);
     if (!pa || !pb || pa.distanceTo(pb) < 1e-9) return [];
     const normal = pa.clone().sub(pb).normalize();
     if (normal.dot(punkt.clone().sub(pa)) < -ISF_SNITT_SLACK_M) return [];
@@ -509,6 +824,7 @@ async function isfKartlagg(pid) {
   const v = _isf.varld;
   if (!v || _isf.projektId !== pid) return;
   await _isv.placeringar.get(pid)?.catch(() => {});
+  if (_isf.varld !== v) return;
   const filer = ilmFiler(pid).filter(f => v.fm.list.has(f.ifc.itemId));
   const lineages = new Set(filer.map(f => f.ifc.itemId));
   const arenden = isAllaArenden().filter(a => a.projektId === pid && _isv.arenden.get(a.id)).map(a => [a.id, _isv.arenden.get(a.id)]);
@@ -516,126 +832,260 @@ async function isfKartlagg(pid) {
   const lista = [...new Set(guid.values())];
   const hittade = new Set();
   if (lista.length) {
-    for (const f of filer) {
-      const ids = await v.fm.list.get(f.ifc.itemId).getLocalIdsByGuids(lista).catch(() => []);
+    for (const m of filer.map(f => v.fm.list.get(f.ifc.itemId))) {
+      const ids = await m.getLocalIdsByGuids(lista).catch(() => []);
       lista.forEach((g, i) => { if (ids[i] != null) hittade.add(g); });
     }
   }
-  if (_isf.projektId !== pid) return;
+  if (_isf.varld !== v || _isf.projektId !== pid) return;
   _isf.lage = new Map(arenden.map(([id, l]) => [id, lineages.has(isvLineage(l.urn)) || hittade.has(guid.get(id)) ? 'ja' : 'nej']));
+  isvRitaRad();
+  await ibcfKartlagg(pid);
+  // Ärenden med en clashgrupp kan visas ändå: det andra elementet, eller samma
+  // element med ett annat id, kan finnas här. De provas när de klickas. Grupperna
+  // hämtas inte bara för detta: är de inte redan lästa blir raden grå men klickbar.
+  const grupper = await _iskr.grupper.get(pid)?.catch(() => null);
+  if (!grupper || _isf.projektId !== pid) return;
+  for (const [id, l] of _isf.lage) if (l === 'nej' && grupper.has(id)) _isf.lage.set(id, 'kanske');
   isvRitaRad();
 }
 
-// 'ja', 'nej' eller null (okänt än, eller ett annat projekt än det som visas).
+// 'ja', 'nej', 'kanske' (provas vid klick), 'borta' (BCF: elementen saknas men
+// platsen är känd) eller null (okänt än, eller ett annat projekt än det som visas).
 function isfArendeLage(id) {
   return _isf.lage.get(id) || null;
 }
 
-// Tar bort förra ärendets nål, nedtoning och snittlåda.
+// Tar bort förra ärendets markör, färger och krock. Snittet ersätts av nästa.
 async function isfRensaArende() {
   const v = _isf.varld;
   if (!v) return;
-  if (_isf.markor) { _isf.markor.removeFromParent(); _isf.markor.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); }); _isf.markor = null; }
-  if (_isf.tonade) {
-    _isf.tonade = false;
-    _isf.behall.clear();
-    for (const m of v.fm.list.values()) await m.resetOpacity(undefined).catch(() => {});
-  }
+  if (_isf.markor) { _isf.markor.removeFromParent(); _isf.markor.material.map?.dispose(); _isf.markor.material.dispose(); _isf.markor = null; }
+  await iskvRensa();
 }
 
 let _isfArendeNr = 0;
 
-// Går till ärendets plats: nål, markerat element, snittlåda, nedtoning och kamera.
-async function isfGaTillArende(arende, lank) {
-  const nr = ++_isfArendeNr;
-  if (!arende) return;
-  if (!lank) { isvSattStatus('Ärendet är inte placerat i någon modell.'); await isfRensaArende(); return; }
+// Går till ärendet. Kameran rör sig direkt vid klicket om nålen går att placera
+// (Mahdi, 2026-11-10); elementen som krockar slås upp under tiden, färgas när de
+// är kända, och markören flyttas till den exakta punkten där de möts.
+//   tidigt   ärendets egna modeller är inne men resten laddas fortfarande
+//   stilla   ärendet visas redan: räkna om krocken men rör inte kamera och snitt
+// Stängs visaren mitt i sökningen finns inget kvar att visa, och felet är inget fel.
+async function isfGaTillArende(...val) {
   const v = _isf.varld;
-  // Laddas modellen fortfarande går isfLaddaProjekt hit när den är klar.
-  if (v && _isf.projektId === arende.projektId && (_isf.laddar || ilmLaddar(arende.projektId))) { _isf.vantar = true; return; }
-  if (!v || _isf.projektId !== arende.projektId) return;
+  try { await isfGaTill(...val); } catch (err) { if (_isf.varld === v && v) console.warn('Modellvisaren: gå till ärende', err); }
+}
+
+async function isfGaTill(arende, lank, tidigt = false, stilla = false) {
+  const nr = ++_isfArendeNr;
+  const inaktuell = () => nr !== _isfArendeNr || _isf.varld !== v;
+  if (!arende) return;
+  const v = _isf.varld;
+  if (_isf.projektId !== arende.projektId) return;
+  // Visaren startar fortfarande: ärendets modeller hämtas först och vyn går hit.
+  if (!v) {
+    if (_isf.startar) { _isf.vantar = true; _iskv.laddar = true; iskvRitaKort(); isfArendetsKrockfiler(arende, lank); }
+    return;
+  }
+  // Laddas modellen fortfarande går isfLaddaProjekt hit när ärendets filer är inne.
+  if (!tidigt && (_isf.laddar || ilmLaddar(arende.projektId))) {
+    _isf.vantar = true;
+    isfArendetsKrockfiler(arende, lank);
+    if (!isfArendetsModellerInne()) {
+      // Det förra ärendets krock ska inte stå kvar under väntan.
+      await isfRensaArende();
+      if (!inaktuell()) { _iskv.laddar = true; iskvRitaKort(); }
+      return;
+    }
+    _isf.vantar = false;
+  }
   if (!isfHarModell()) return;
 
   let plats = _isf.platser.get(arende.id);
   if (plats === undefined) {
-    try { plats = await isfPlacera(lank); } catch (err) { console.warn('Modellvisaren: placera', err); plats = null; }
-    _isf.platser.set(arende.id, plats);
+    if (lank) try { plats = await isfPlacera(lank); } catch (err) { if (_isf.varld === v) console.warn('Modellvisaren: placera', err); }
+    if (lank) _isf.platser.set(arende.id, plats || null);
   }
-  if (nr !== _isfArendeNr) return;
+  if (inaktuell()) return;
+  if (!stilla) {
+    _isf.isolerade = null;
+    _isf.doldaElement.clear();
+    _isf.snittRort = false;   // ett snitt från det förra ärendet gäller inte här
+    if (_iss.fran) iskoSnittFranYta(false);
+  }
+  if (plats && !stilla) {
+    isfFlygTill(plats.punkt, plats.kamera);
+    if (plats.baraVy) issRensa(); else isfArendesnitt(plats.punkt, plats.snitt);
+  }
   await isfRensaArende();
-  if (nr !== _isfArendeNr) return;
-  if (!plats) {
-    await isfMarkera(null);
-    isvSattStatus('Ärendets modell finns inte i den lätta modellen.');
+  if (inaktuell()) return;
+  _isf.markorSkala = ISF_MARKOR;
+  if (plats) { _isf.visat = arende.id; if (!plats.baraVy) isfSattMarkor(arende, plats.punkt); }
+  await isfMarkera(null);
+  if (inaktuell()) return;
+
+  _iskv.laddar = true;
+  iskvRitaKort();
+  if (!plats) isvSattStatus('Letar upp ärendets element…'); else isvRitaRad();
+  const lofte = _isf.krockar.get(arende.id) || iskrKrockar(arende, lank, plats);
+  if (lank) _isf.krockar.set(arende.id, lofte);
+  const krock = await lofte;
+  // Ett fel hos Autodesk sparas inte: nästa klick frågar igen (se ISKR_VILA_MS).
+  if (krock.fel && _isf.krockar.get(arende.id) === lofte) _isf.krockar.delete(arende.id);
+  if (inaktuell()) return;
+  const k = await iskvVisa(krock).catch(err => { if (_isf.varld === v) console.warn('Modellvisaren: krock', err); return null; });
+  if (inaktuell()) return;
+  await iskvOmgivning();
+  if (inaktuell()) return;
+
+  if (!k) {
+    isvSattStatus(plats?.baraVy ? 'Bara platsen visas, med ärendets kamera.' : plats ? (plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.')
+      : krock.formlost || krock.osaker ? '' : lank?.bcf ? (lank.bcf.delar.length ? 'Ärendets element finns inte i den lätta modellen.' : 'BCF-filen anger inget element, och platsen gick inte att räkna ut.') : lank ? 'Ärendets modell finns inte i den lätta modellen.' : 'Ärendet är inte placerat i någon modell.');
+    if (!plats) { _isf.lage.set(arende.id, 'nej'); isvRitaRad(); }
     return;
   }
-  const T = v.THREE;
-  const punkt = plats.punkt;
+  _isf.lage.set(arende.id, 'ja');
+  _isf.visat = arende.id;
+  // Nålen är exakt: behåll den, och ärendets egen kamera, om den sitter vid
+  // krocken. Annars är krockens skärningspunkt den säkra platsen.
+  // Linjen visar platsen; en liten markör skymmer den inte.
+  if (k.linjer?.length) _isf.markorSkala = ISF_MARKOR_LITEN;
+  const vidNalen = plats?.exakt && k.lada.distanceToPoint(plats.punkt) <= ISF_EXAKT_M;
+  isfSattMarkor(arende, vidNalen ? plats.punkt : k.mitt);
+  // Visas ärendet redan (stilla) flyttas vyn bara om krocken visade sig ligga
+  // någon annanstans, och bara om användaren inte själv har tagit över.
+  const fel = !_isf.flogTill || _isf.flogTill.distanceTo(k.mitt) > 0.25;
+  if (!_isf.snittRort && !plats?.exakt && !plats?.vyOk && (!stilla || (fel && !_isf.kameraRort))) isfTillKrock(k);
+  const [par] = krock.par;
+  isvSattStatus(krock.kalla === 'mc' && !(par.a && par.b) && !par.formlost ? 'Bara det ena av elementen finns i den lätta modellen.' : '');
+}
 
-  // 1. Kameran först, så att vyn börjar röra sig direkt vid klicket (Mahdi,
-  //    2026-11-10); resten görs medan den glider.
-  //    - Planen (knappen Plan): rakt uppifrån.
-  //    - Ärendets sparade kamera: samma plats och riktning som i Model
-  //      Coordination, med dess bildvinkel. Mittpunkten för snurrandet läggs på
-  //      ärendets djup längs blicken, vilket inte ändrar bilden.
-  //    - Ingen användbar kamera (till exempel nål på en Revit-modell): snett
-  //      uppifrån, så att rummet runt ärendet fyller bilden.
+// Kamera, snitt och markör till krocken.
+function isfTillKrock(k, flyttaMarkor = false) {
+  // En liten krock (ett rör) visas närmare än en stor. Finns bara det ena
+  // elementet är krockens storlek okänd.
+  const storlek = k.typ === 'halv' ? Infinity : k.lada.getSize(new _isf.varld.THREE.Vector3()).length();
+  isfFlygTill(k.mitt, null, Math.min(ISF_NARA_M, Math.max(1.5, storlek * 5)));
+  isfArendesnitt(k.mitt, null);
+  if (flyttaMarkor && _isf.markor) _isf.markor.position.copy(k.mitt);
+  _isf.varld.rita();
+}
+
+// Vilka IFC-filer ärendets krock ligger i, så att de laddas före de andra.
+function isfArendetsKrockfiler(arende, lank) {
+  _isf.arendetsFiler = null;
+  _isf.tidigt = isfNyttTidigt(arende.id);
+  iskrPar(arende.projektId, arende.id, lank?.details?.externalId).then(({ par }) => {
+    if (_isv.aktiv?.id !== arende.id || _isf.projektId !== arende.projektId) return;
+    // En Revit-fil: IFC-filen som den hittades i förra gången (iskrMinnsFil).
+    const kanda = isvLasVal(`isf-revit-ifc:${arende.projektId}`, {});
+    const urFiler = [...new Set(par.flatMap(p => [p.v.lineage, p.h.lineage]).filter(Boolean))];
+    _isf.arendetsFiler = new Set(urFiler.flatMap(l => [l, ...(kanda[l] || [])]));
+    if (lank?.bcf) for (const f of ilmFiler(arende.projektId)) if (lank.bcf.filer.includes(isfStam(f.ifc.namn))) _isf.arendetsFiler.add(f.ifc.itemId);
+    if (_isf.tidigt.arende === arende.id) _isf.tidigt.par = par;
+    isfForsokTidigt(arende.projektId);
+    // Första gången: IFC-filen med samma namn som Revit-filen är en bra gissning.
+    const ifc = ilmFiler(arende.projektId);
+    for (const l of urFiler) {
+      if (kanda[l] || !_isf.laddar || ifc.some(f => f.ifc.itemId === l)) continue;
+      isfFilstam(arende.projektId, l).then(stam => {
+        if (!stam || _isv.aktiv?.id !== arende.id || !_isf.arendetsFiler) return;
+        for (const f of ifc) if (isfStam(f.ifc.namn) === stam) _isf.arendetsFiler.add(f.ifc.itemId);
+      });
+    }
+  }).catch(() => {});
+}
+
+function isfStam(namn) {
+  // Utan sökväg och filändelse, och utan det som står efter ändelsen (" (v12)").
+  const fil = String(namn || '').split(/[\\/]/).pop().trim();
+  return fil.replace(/\.(rvt|ifc|ifczip|ifcxml|nwc|nwd|dwg|frag)(?![a-z0-9]).*$/i, '').replace(/\.[a-z0-9]{2,4}$/i, '').trim().toLowerCase();
+}
+
+const _isfStammar = new Map();   // fil → löfte om filnamnet utan ändelse, eller ''
+
+function isfFilstam(pid, lineage) {
+  if (!_isfStammar.has(lineage)) {
+    _isfStammar.set(lineage, getItemTip(pid, lineage).then(t => isfStam(t?.attributes?.displayName || t?.attributes?.name), () => ''));
+  }
+  return _isfStammar.get(lineage);
+}
+
+// Är nålens modell (och krockens, när de är kända) redan laddade?
+function isfArendetsModellerInne() {
+  const filer = ilmFiler(_isf.projektId).filter(isfArendetsFil);
+  return filer.length > 0 && filer.every(f => _isf.laddade.has(f.ifc.itemId));
+}
+
+// Kameran vid ett ärende:
+//   - Planen (knappen Plan): rakt uppifrån, norr uppåt.
+//   - Ärendets sparade kamera: samma plats och riktning som i Model Coordination,
+//     med dess bildvinkel. Mittpunkten för snurrandet läggs på ärendets djup längs
+//     blicken, vilket inte ändrar bilden.
+//   - Annars (till exempel nål på en Revit-modell): snett uppifrån, så nära
+//     att krocken syns tydligt (ISF_NARA_M).
+function isfFlygTill(punkt, kamera, nara = ISF_NARA_M) {
+  const v = _isf.varld;
+  const T = v.THREE;
   const kam = v.world.camera.three;
+  _isf.flogTill = punkt.clone();
+  _isf.kameraRort = false;
   if (v.fovStandard == null) v.fovStandard = kam.fov || 60;
-  const sparad = !_isf.arendePlan && plats.kamera && !plats.kamera.orto ? plats.kamera : null;
+  const sparad = !_isf.arendePlan && kamera && !kamera.orto ? kamera : null;
   const fovGrader = sparad?.fov >= 10 && sparad.fov <= 120 ? sparad.fov : v.fovStandard;
   if (kam.isPerspectiveCamera && kam.fov !== fovGrader) { kam.fov = fovGrader; kam.updateProjectionMatrix(); }
   const fov = fovGrader * Math.PI / 180;
   let oga, mal;
   if (_isf.arendePlan) {
     mal = punkt.clone();
-    oga = punkt.clone().add(new T.Vector3(0, 1, -0.0001).normalize().multiplyScalar(ISF_PLAN_RADIE_M / Math.tan(fov / 2)));
+    oga = punkt.clone().add(new T.Vector3(0, 1, 0.0001).normalize().multiplyScalar(ISF_PLAN_RADIE_M / Math.tan(fov / 2)));
   } else if (sparad) {
     const riktning = sparad.mal.clone().sub(sparad.oga).normalize();
     const djup = punkt.clone().sub(sparad.oga).dot(riktning);
     oga = sparad.oga.clone();
     mal = oga.clone().add(riktning.multiplyScalar(djup > 0.5 ? djup : sparad.oga.distanceTo(sparad.mal)));
   } else {
-    const riktning = plats.kamera ? plats.kamera.mal.clone().sub(plats.kamera.oga).normalize() : new T.Vector3(-1, -0.8, -1).normalize();
+    const riktning = kamera ? kamera.mal.clone().sub(kamera.oga).normalize() : new T.Vector3(-1, -0.8, -1).normalize();
     mal = punkt.clone();
-    oga = punkt.clone().sub(riktning.multiplyScalar(ISF_RUM_M * Math.sqrt(3) / Math.sin(fov / 2) * 0.9));
+    oga = punkt.clone().sub(riktning.multiplyScalar(nara / Math.sin(fov / 2)));
   }
   v.world.camera.controls.setLookAt(oga.x, oga.y, oga.z, mal.x, mal.y, mal.z, true);
+}
 
-  // 2. Markören: en cirkel med vit kant i ärendets statusfärg från ACC, lika
-  //    stor på skärmen oavsett avstånd och synlig genom det som ligger framför.
-  const markor = isfMarkorSprite(T, IS_STATUS[arende.status]?.farg || '#E8590C');
-  markor.position.copy(punkt);
-  _isf.markor = markor;
-  v.world.scene.three.add(markor);
+// Snittet ett ärende öppnas med. Det går att dra i direkt (issues-snitt.js).
+//   - Planen: ett vågrätt plan strax över ärendet.
+//   - Sparade snitt i ACC: precis de.
+//   - Annars en låda runt rummet, ISF_RUM_M åt varje håll.
+function isfArendesnitt(punkt, sparade) {
+  const T = _isf.varld.THREE;
+  const upp = new T.Vector3(0, 1, 0);
+  _isf.snittArende = _isf.arendePlan
+    ? { plan: [{ normal: upp.clone().negate(), punkt: punkt.clone().addScaledVector(upp, ISF_PLAN_OVER_M) }] }
+    : sparade?.length ? { plan: sparade.map(s => ({ normal: s.normal.clone(), punkt: s.punkt.clone() })) }
+    : { lada: new T.Box3(punkt.clone(), punkt.clone()).expandByScalar(ISF_RUM_M) };
+  isfAterstallSnitt();
+}
 
-  // 3. Snittet, i eget läge ('arende': planen ritas inte ut och dubbelklick
-  //    lägger inte till fler). Det ersätter det användaren ändrat för hand.
-  //    - Planen: ett vågrätt snitt en bit över ärendet.
-  //    - Snitt sparade med ärendet i ACC: exakt de.
-  //    - Annars: en låda i rumsstorlek, så att väggar och bjälklag framför
-  //      ärendet inte skymmer.
-  isfSnitt('plan');
-  const clipper = v.components.get(v.OBC.Clipper);
-  if (_isf.arendePlan) {
-    clipper.createFromNormalAndCoplanarPoint(v.world, new T.Vector3(0, -1, 0), punkt.clone().add(new T.Vector3(0, ISF_PLAN_OVER_M, 0)));
-  } else if (plats.snitt?.length) {
-    for (const s of plats.snitt) clipper.createFromNormalAndCoplanarPoint(v.world, s.normal.clone(), s.punkt.clone());
-  } else {
-    isfSnittlada(new T.Box3(punkt.clone(), punkt.clone()).expandByScalar(ISF_RUM_M));
-  }
-  clipper.visible = false;
-  _isf.snitt = 'arende';
+function isfAterstallSnitt() {
+  const s = _isf.snittArende;
+  if (!s) return;
+  if (s.lada) issSattLada(s.lada.clone()); else issSattPlan(s.plan);
+  _isf.snittRort = false;
   isfRitaVerktyg();
-  v.fm.core.update(true);
+}
 
-  // 4. Elementen behåller modellens färger: inget markeras (Mahdi, 2026-11-10).
-  await isfMarkera(null);
-  if (nr !== _isfArendeNr) return;
-  if (_isf.tona) await isfTonaNer(plats);
-  if (nr !== _isfArendeNr) return;
-  v.fm.core.update(true);
-  isvSattStatus(plats.exakt ? '' : 'Ungefärlig placering: markören visas mitt på elementet.');
+// Markören: en cirkel med vit kant i ärendets statusfärg från ACC, lika stor på
+// skärmen oavsett avstånd och synlig genom det som ligger framför.
+function isfSattMarkor(arende, punkt) {
+  const v = _isf.varld;
+  if (!_isf.markor) {
+    _isf.markor = isfMarkorSprite(v.THREE, IS_STATUS[arende.status]?.farg || '#E8590C');
+    v.over.add(_isf.markor);
+  }
+  _isf.markor.position.copy(punkt);
+  _isf.markor.scale.set(_isf.markorSkala, _isf.markorSkala, 1);
+  v.rita();
 }
 
 // Knappen Plan: växlar mellan planen uppifrån och ärendets egen vy.
@@ -672,46 +1122,14 @@ function isfMarkorSprite(T, farg) {
   const tex = new T.CanvasTexture(c);
   tex.colorSpace = T.SRGBColorSpace;
   const sprite = new T.Sprite(new T.SpriteMaterial({ map: tex, depthTest: false, transparent: true, sizeAttenuation: false }));
-  sprite.scale.set(0.045, 0.045, 1);
   sprite.renderOrder = 999;
   return sprite;
-}
-
-// Allt blir genomskinligt utom ärendets element och det som ligger vid nålen.
-async function isfTonaNer(plats) {
-  const v = _isf.varld;
-  const T = v.THREE;
-  const nara = new T.Box3(plats.punkt.clone(), plats.punkt.clone()).expandByScalar(ISF_NARA_M);
-  _isf.tonade = true;
-  for (const m of v.fm.list.values()) {
-    if (!_isf.lador.has(m.modelId)) {
-      _isf.lador.set(m.modelId, (async () => {
-        const ids = await m.getItemsIdsWithGeometry();
-        return { ids, boxar: await m.getBoxes(ids) };
-      })());
-    }
-    const { ids, boxar } = await _isf.lador.get(m.modelId);
-    // getBoxes ger, som getMergedBox, visarens koordinater.
-    const behall = ids.filter((id, i) => boxar[i] && boxar[i].intersectsBox(nara));
-    if (m.modelId === plats.modelId && plats.localId != null && !behall.includes(plats.localId)) behall.push(plats.localId);
-    _isf.behall.set(m.modelId, new Set(behall));
-    await m.setOpacity(undefined, 0.12);
-    if (behall.length) await m.resetOpacity(behall);
-  }
-  v.fm.core.update(true);
-}
-
-function isfVaxlaTona() {
-  _isf.tona = !_isf.tona;
-  isvSparaVal('isf-tona2', _isf.tona);
-  isvRitaRad();
-  if (_isv.aktiv) isfGaTillArende(_isv.aktiv, _isv.lank);
 }
 
 // Visas det valda ärendet i modellen (för knapparna i raden)?
 function isfArendeVisas() {
   const id = _isv.aktiv?.id;
-  return !!id && !!_isf.platser.get(id);
+  return !!id && _isf.visat === id;
 }
 
 // ── Mus: som i Model Coordination ────────────────────────────────────────────
@@ -748,37 +1166,119 @@ function isfStallInMusen(c) {
   c.smoothTime         = 0.2;
 }
 
-// Dubbelklick utan verktyg: zooma in på elementet under musen och snurra runt det.
-async function isfZoomaTillElement() {
+// Kameran till en låda, i nuvarande blickriktning, så att den fyller ungefär
+// halva bilden.
+async function isfZoomaTillLada(lada) {
   const v = _isf.varld;
-  if (!v || !isfHarModell()) return;
-  const traff = await v.components.get(v.OBC.Raycasters).get(v.world).castRay().catch(() => null);
-  if (!traff?.fragments || traff.localId == null) return;
-  const lada = await traff.fragments.getMergedBox([traff.localId]).catch(() => null);
-  if (!lada || lada.isEmpty()) return;
+  if (!v || !lada || lada.isEmpty()) return;
   const T = v.THREE;
   const c = v.world.camera.controls;
   const mitt = lada.getCenter(new T.Vector3());
-  const radie = Math.max(0.5, lada.getBoundingSphere(new T.Sphere()).radius);
+  const radie = Math.max(0.3, lada.getBoundingSphere(new T.Sphere()).radius);
   const fov = (v.world.camera.three.fov || 45) * Math.PI / 180;
-  // Samma blickriktning som nu, så nära att elementet fyller ungefär halva bilden.
   const riktning = c.getPosition(new T.Vector3()).sub(c.getTarget(new T.Vector3())).normalize();
   const oga = mitt.clone().add(riktning.multiplyScalar(radie / Math.sin(fov / 2) * 1.6));
   await c.setLookAt(oga.x, oga.y, oga.z, mitt.x, mitt.y, mitt.z, true);
-  v.fm.core.update(true);
 }
 
-// ── Mus: välja element, dubbelklick för mätning och snittplan ─────────────────
+function isfElementLada(e) {
+  return _isf.varld.fm.list.get(e.modelId)?.getMergedBox([e.localId]).catch(() => null);
+}
+
+// Knappen Hem: ärendets vy, eller hela modellen när inget ärende är valt.
+function isfHem() {
+  if (isfArendeVisas()) isfTillArendetsVy(); else isfVisaAllt();
+}
+
+// Knappen Passa in: det markerade elementet, annars allt som syns.
+async function isfPassa() {
+  if (_isf.vald) return isfZoomaTillLada(await isfElementLada(_isf.vald));
+  return isfVisaAllt();
+}
+
+function isfVridpunkt(p) {
+  _isf.varld.world.camera.controls.setOrbitPoint(p.x, p.y, p.z);
+}
+
+// Dubbelklick utan verktyg: zooma in på elementet under musen och snurra runt det.
+async function isfZoomaTillElement() {
+  const traff = await isfTraff();
+  if (traff) isfZoomaTillLada(await isfElementLada(traff));
+}
+
+// ── Dölja och isolera ─────────────────────────────────────────────────────────
+
+function isfDoljValt() {
+  const e = _isf.vald;
+  if (!e) return;
+  if (!_isf.doldaElement.has(e.modelId)) _isf.doldaElement.set(e.modelId, new Set());
+  _isf.doldaElement.get(e.modelId).add(e.localId);
+  _isf.isolerade?.get(e.modelId)?.delete(e.localId);
+  _isf.isolerNr++;
+  isfMarkera(null);
+  iskvOmgivning();
+  isfRitaVerktyg();
+}
+
+function isfIsolera() {
+  const e = _isf.vald;
+  if (!e) return;
+  _isf.isolerade = new Map([[e.modelId, new Set([e.localId])]]);
+  _isf.isolerNr++;
+  iskvOmgivning();
+  isfRitaVerktyg();
+}
+
+function isfVisaAlltDolt() {
+  _isf.isolerade = null;
+  _isf.doldaElement.clear();
+  if (_isf.dolda.size) isfVisaAllaModeller(); else iskvOmgivning();
+  isfRitaVerktyg();
+}
+
+// ── Mus: välja element, mäta, snitt på en yta ─────────────────────────────────
+
+// Det närmaste synliga elementet under musen: { modelId, localId, punkt, normal }.
+// Det som snittet har skurit bort, och det som är nedtonat framför krocken,
+// träffas inte förrän det som ligger bakom har missats.
+async function isfTraff() {
+  const v = _isf.varld;
+  if (!v || !isfHarModell()) return null;
+  const mus = v.components.get(v.OBC.Raycasters).get(v.world).mouse.rawPosition;
+  const data = { camera: v.world.camera.three, dom: v.world.renderer.three.domElement, mouse: mus };
+  const klipp = v.world.renderer.clippingPlanes;
+  const alla = (await Promise.all([...v.fm.list.values()].map(async m =>
+    ((await m.raycastAll(data).catch(() => null)) || []).map(t => ({ modelId: m.modelId, localId: t.localId, punkt: t.point, normal: t.normal, d: t.distance }))))).flat()
+    .filter(t => t.localId != null && klipp.every(p => p.distanceToPoint(t.punkt) >= -1e-3))
+    .sort((a, b) => a.d - b.d);
+  if (_isf.omgivning === 'tona' && _iskv.farger.size) {
+    const krock = alla.find(t => _iskv.farger.get(t.modelId)?.has(t.localId));
+    if (krock) return krock;
+  }
+  return alla[0] || null;
+}
 
 function isfKopplaMus(behallare) {
   let ned = null;
-  behallare.addEventListener('pointerdown', e => { ned = { x: e.clientX, y: e.clientY }; });
-  behallare.addEventListener('pointerup', e => {
-    if (!ned || e.button !== 0) return;
+  behallare.addEventListener('pointerdown', e => {
+    ned = { x: e.clientX, y: e.clientY };
+    if (_isko.meny) iskoMeny(_isko.meny);   // ett klick i modellen stänger menyn
+  });
+  behallare.addEventListener('pointerup', async e => {
+    if (!ned) return;
     const flytt = Math.hypot(e.clientX - ned.x, e.clientY - ned.y);
     ned = null;
     if (flytt > 4 || _isf.mat) return;
-    isfValjUnderMusen();
+    // Höger drag panorerar; ett klick utan rörelse öppnar menyn.
+    if (e.button === 2) return iskoHogerklick(e);
+    if (e.button !== 0) return;
+    const traff = await isfTraff();
+    if (_iss.fran) {
+      if (!traff?.normal) return;
+      iskoSnittFranYta(false);
+      return isfSnittYta(traff);
+    }
+    await isfMarkera(traff && { modelId: traff.modelId, localId: traff.localId });
   });
   // Delete tar bort mätningen under musen (som i That Opens exempel).
   let over = false;
@@ -797,22 +1297,10 @@ function isfKopplaMus(behallare) {
     if (_isf.mat) {
       const OBF = await isfFront();
       v.components.get(OBF.LengthMeasurement).create();
-    } else if (_isf.snitt === 'plan') {
-      await v.components.get(v.OBC.Clipper).create(v.world);
-    } else {
-      await isfZoomaTillElement();
-    }
+    } else await isfZoomaTillElement();
   });
-  // Högerklick panorerar; webbläsarens meny ska inte komma upp.
+  // Webbläsarens egen meny ska inte komma upp.
   behallare.addEventListener('contextmenu', e => e.preventDefault());
-}
-
-async function isfValjUnderMusen() {
-  const v = _isf.varld;
-  if (!v || !isfHarModell()) return;
-  const traff = await v.components.get(v.OBC.Raycasters).get(v.world).castRay().catch(() => null);
-  const ny = traff?.fragments && traff.localId != null ? { modelId: traff.fragments.modelId, localId: traff.localId } : null;
-  await isfMarkera(ny);
 }
 
 async function isfMarkera(ny) {
@@ -820,83 +1308,18 @@ async function isfMarkera(ny) {
   if (!v) return;
   const forra = _isf.vald;
   _isf.vald = ny;
-  if (forra) {
-    // resetHighlight tömmer allt på elementet, även modellens färg och
-    // nedtoningen, så de läggs tillbaka.
-    const m = v.fm.list.get(forra.modelId);
-    await m?.resetHighlight([forra.localId]).catch(() => {});
-    const farg = _isf.laddade.get(forra.modelId)?.farg;
-    if (m && farg) await m.setColor([forra.localId], new v.THREE.Color(farg)).catch(() => {});
-    if (m && _isf.tonade && !_isf.behall.get(forra.modelId)?.has(forra.localId)) await m.setOpacity([forra.localId], 0.12).catch(() => {});
-  }
-  if (ny) {
-    // Biblioteket slår ihop med det som redan ligger på elementet, och en
-    // modellfärg vinner då över markeringens färg. Därför töms elementet först.
-    const m = v.fm.list.get(ny.modelId);
-    if (_isf.laddade.get(ny.modelId)?.farg) await m?.resetHighlight([ny.localId]).catch(() => {});
-    await m?.highlight([ny.localId], {
-      color: new v.THREE.Color(isfValdFarg(ny.modelId)), renderedFaces: v.FRAGS.RenderedFaces.TWO, opacity: 1, transparent: false,
-    }).catch(() => {});
-  }
-  v.fm.core.update(true);
+  if (forra) await isfAterstallFarg(forra.modelId, [forra.localId]);
+  if (ny) await isfFargaElement(ny.modelId, [ny.localId], isfValdFarg(ny.modelId));
+  isfUppdatera();
+  isfRitaVerktyg();
   isfRitaEgenskaper();
 }
 
-// ── Verktygsraden ─────────────────────────────────────────────────────────────
-
-function isfRitaVerktyg() {
-  const ruta = document.getElementById('isf-verktyg');
-  if (!ruta) return;
-  if (!isfHarModell()) { ruta.innerHTML = ''; return; }
-  const knapp = (pa, klick, text, titel, extra = '') => `
-    <button onclick="${klick}" title="${titel}"
-            class="px-2.5 py-1 ${extra} ${pa ? 'bg-ads-blue text-white' : 'bg-white text-ads-text hover:bg-ads-gray'}">${text}</button>`;
-  const snittText = { lada: 'Snitt: låda', plan: 'Snitt: plan', arende: 'Snitt: ärendet' }[_isf.snitt] || 'Snitt';
-  const antalDolda = [..._isf.dolda].filter(id => _isf.laddade.has(id)).length;
-  const prick = ilmHarUppdateringar(_isf.projektId)
-    ? '<span class="inline-block w-2 h-2 ml-1 rounded-full bg-red-600 align-middle" title="Det finns nyare IFC-versioner"></span>' : '';
-  ruta.innerHTML = `
-    <div class="relative flex items-stretch text-xs border border-ads-border rounded shadow divide-x divide-ads-border bg-white">
-      ${knapp(false, 'isfVisaAllt()', '⌂', 'Visa hela modellen', 'rounded-l')}
-      ${knapp(_isf.modellMeny, 'isfVaxlaModellMeny()', `Modeller${antalDolda ? ` (${antalDolda} dolda)` : ''}${prick}`, 'Vilka modeller som syns, deras färg och datum, och modellinställningarna')}
-      ${_isf.modellMeny ? isfModellMenyHtml() : ''}
-      ${knapp(!!_isf.snitt, `isfSnitt(${_isf.snitt ? 'null' : "'lada'"})`, snittText,
-              _isf.snitt ? 'Ta bort snittet' : 'Snittlåda: dra i pilarna för att flytta sidorna')}
-      ${knapp(_isf.meny, 'isfSnittMeny()', '▾', 'Fler sätt att snitta')}
-      ${knapp(_isf.mat, 'isfMat()', 'Mät', _isf.mat ? 'Sluta mäta' : 'Dubbelklicka på två punkter för att mäta avståndet')}
-      ${knapp(_isf.egenskaper, 'isfVaxlaEgenskaper()', 'Egenskaper', 'Klicka på ett element för att se dess egenskaper', 'rounded-r')}
-      ${_isf.meny ? `
-        <div class="absolute bottom-full left-8 mb-1 w-64 bg-white border border-ads-border rounded shadow-lg py-1">
-          <button onclick="isfSnitt('lada')" class="block w-full text-left px-3 py-1.5 hover:bg-ads-gray ${_isf.snitt === 'lada' ? 'font-semibold text-ads-blue' : ''}">Snittlåda
-            <span class="block text-[10px] text-ads-muted">Sex sidor runt modellen. Dra i pilarna för att flytta en sida.</span></button>
-          <button onclick="isfSnitt('plan')" class="block w-full text-left px-3 py-1.5 hover:bg-ads-gray ${_isf.snitt === 'plan' ? 'font-semibold text-ads-blue' : ''}">Snittplan
-            <span class="block text-[10px] text-ads-muted">Dubbelklicka på en yta för att snitta där. Dra i pilen för att flytta.</span></button>
-          ${_isf.snitt ? '<button onclick="isfSnitt(null)" class="block w-full text-left px-3 py-1.5 hover:bg-ads-gray border-t border-ads-border">Ta bort snittet</button>' : ''}
-        </div>` : ''}
-    </div>
-    ${_isf.mat ? `
-      <div class="mt-1 text-center text-[11px] text-ads-muted bg-white/90 rounded px-2 py-0.5">
-        Dubbelklicka på två punkter. Delete tar bort mätningen under musen.
-        <button onclick="isfRensaMatningar()" class="ml-1 text-ads-blue hover:underline">Rensa alla</button>
-      </div>` : _isf.snitt === 'plan' ? `
-      <div class="mt-1 text-center text-[11px] text-ads-muted bg-white/90 rounded px-2 py-0.5">Dubbelklicka på en yta för att lägga till ett snittplan.</div>` : ''}`;
-}
-
-function isfSnittMeny() {
-  _isf.meny = !_isf.meny;
-  _isf.modellMeny = false;
-  isfRitaVerktyg();
-}
+// ── Listan Modeller ───────────────────────────────────────────────────────────
 
 // Förbättring 2: listan Modeller, med färg, namn och IFC-datum (gult när det är
 // äldre än ILM_GAMMAL_DAGAR), och en kryssruta som visar eller döljer modellen.
 // Vad som är dolt gäller bara den egna webbläsaren.
-function isfVaxlaModellMeny() {
-  _isf.modellMeny = !_isf.modellMeny;
-  _isf.meny = false;
-  isfRitaVerktyg();
-}
-
 function isfModellMenyHtml() {
   const pid = _isf.projektId;
   const filer = ilmFiler(pid).filter(f => _isf.laddade.has(f.ifc.itemId));
@@ -917,7 +1340,7 @@ function isfModellMenyHtml() {
   }).join('');
   const nya = ilmFiler(pid).filter(f => ilmArInaktuell(pid, f) && !ilmUpptagen(pid, f.ifc.itemId)).length;
   return `
-    <div class="absolute bottom-full left-6 mb-1 w-80 bg-white border border-ads-border rounded shadow-lg text-xs">
+    <div class="absolute bottom-full left-24 mb-2 w-80 bg-white border border-ads-border rounded shadow-lg text-xs">
       <div class="px-3 pt-2 pb-1.5 flex items-center gap-2 text-[11px] text-ads-muted border-b border-ads-border/60">
         <span class="font-semibold uppercase tracking-wider">Modeller</span><span class="flex-1"></span>
         ${_isf.dolda.size ? '<button onclick="isfVisaAllaModeller()" class="text-ads-blue hover:underline">Visa alla</button>' : ''}
@@ -928,7 +1351,7 @@ function isfModellMenyHtml() {
           <button onclick="ilmUppdateraAlla('${vkEsc(pid)}')" class="font-medium hover:underline">Uppdatera</button>
         </div>` : ''}
       <div class="max-h-64 overflow-y-auto py-1">${rader || '<div class="px-3 py-2 text-ads-muted">Inga modeller laddade.</div>'}</div>
-      <button onclick="isfVaxlaModellMeny(); ilmOppna('${vkEsc(pid)}')" title="Välj vilka IFC-filer som ingår, deras färger och var modellen sparas"
+      <button onclick="iskoMeny('modeller'); ilmOppna('${vkEsc(pid)}')" title="Välj vilka IFC-filer som ingår, deras färger och var modellen sparas"
               class="w-full text-left px-3 py-2 border-t border-ads-border/60 text-ads-blue hover:bg-ads-gray rounded-b">⚙ Modellinställningar…</button>
     </div>`;
 }
@@ -948,54 +1371,51 @@ function isfVisaAllaModeller() {
 async function isfSparaDolda() {
   isvSparaVal(`isf-dolda:${_isf.projektId}`, [..._isf.dolda]);
   isfRitaVerktyg();
+  iskvRitaKort();
   await isfFargaModeller(_isf.projektId);
-  _isf.varld?.fm.core.update(true);
 }
 
-// Slår på eller av snittet. 'lada' gör sex plan runt modellen, 'plan' låter
-// användaren dubbelklicka fram plan.
-function isfSnitt(lage) {
+// Lägger ett snitt. 'lada' läggs runt det markerade elementet, krocken eller det
+// man ser; 'x', 'y' och 'z' är plan genom vyns mittpunkt (Y är uppåt i visaren).
+async function isfSnitt(slag) {
   const v = _isf.varld;
-  _isf.meny = false;
   if (!v) return;
-  const clipper = v.components.get(v.OBC.Clipper);
-  clipper.deleteAll();
-  if (!v.snittStil) {
-    // Ljusa, genomskinliga plan i stället för bibliotekets kraftiga lila.
-    clipper.material = new v.THREE.MeshBasicMaterial({ color: ISF_VALD_FARG, transparent: true, opacity: 0.06, side: v.THREE.DoubleSide, depthWrite: false });
-    v.snittStil = true;
+  const T = v.THREE;
+  const mal = v.world.camera.controls.getTarget(new T.Vector3());
+  const hel = isfModellernasLada();
+  if (slag === 'lada') {
+    const krock = _iskv.krock?.par[_iskv.nr]?.skarning;
+    let lada = _isf.vald ? (await isfElementLada(_isf.vald))?.clone().expandByScalar(0.5) : krock ? krock.lada.clone().expandByScalar(1.5) : null;
+    if (!lada) {
+      const d = v.world.camera.controls.getPosition(new T.Vector3()).distanceTo(mal) * 0.4;
+      lada = new T.Box3(mal.clone(), mal.clone()).expandByScalar(d).intersect(hel.clone().expandByScalar(0.05));
+      if (lada.isEmpty()) lada = hel.clone().expandByScalar(0.05);
+    }
+    issSattLada(lada);
+  } else {
+    const punkt = _iskv.krock?.par[_iskv.nr]?.skarning?.mitt.clone() || hel.clampPoint(mal, new T.Vector3());
+    // Planet skär bort sidan mot kameran, så att snittytan syns.
+    const n = slag === 'x' ? new T.Vector3(1, 0, 0) : slag === 'y' ? new T.Vector3(0, 1, 0) : new T.Vector3(0, 0, 1);
+    if (slag === 'y') punkt.y += _iskv.krock ? 0.5 : 0;
+    if (n.dot(v.world.camera.controls.getPosition(new T.Vector3()).sub(punkt)) > 0) n.negate();
+    issLaggTillPlan(punkt, n);
   }
-  _isf.snitt = lage;
-  clipper.enabled = !!lage;
-  clipper.visible = !!lage;
-  if (lage === 'lada') isfSnittlada();
-  v.fm.core.update(true);
+  _isf.snittRort = true;
+  issVisaHandtag(true);
   isfRitaVerktyg();
 }
 
-// Sex plan runt lådan (i del 4 ärendets låda, annars hela modellen). Planens
-// normaler pekar inåt: det som ligger utanför lådan skärs bort.
-function isfSnittlada(lada) {
-  const v = _isf.varld;
-  if (!v) return;
-  const clipper = v.components.get(v.OBC.Clipper);
-  clipper.deleteAll();
-  const l = lada || isfModellernasLada().expandByScalar(0.05);
-  if (l.isEmpty()) return;
-  const V = v.THREE.Vector3;
-  const sidor = [
-    [new V(1, 0, 0),  new V(l.min.x, 0, 0)], [new V(-1, 0, 0), new V(l.max.x, 0, 0)],
-    [new V(0, 1, 0),  new V(0, l.min.y, 0)], [new V(0, -1, 0), new V(0, l.max.y, 0)],
-    [new V(0, 0, 1),  new V(0, 0, l.min.z)], [new V(0, 0, -1), new V(0, 0, l.max.z)],
-  ];
-  const mitt = l.getCenter(new V());
-  for (const [n, p] of sidor) {
-    const punkt = mitt.clone();
-    if (n.x) punkt.x = p.x; if (n.y) punkt.y = p.y; if (n.z) punkt.z = p.z;
-    // three.js skär bort planets negativa sida; normalen inåt behåller lådans insida.
-    clipper.createFromNormalAndCoplanarPoint(v.world, n, punkt);
-  }
-  v.fm.core.update(true);
+// Ett plan på ytan man klickat på, en centimeter in så att ytan själv försvinner.
+function isfSnittYta(traff) {
+  const n = traff.normal.clone().normalize().negate();
+  issLaggTillPlan(traff.punkt.clone().addScaledVector(n, 0.01), n);
+  _isf.snittRort = true;
+  isfRitaVerktyg();
+}
+
+function isfTaBortSnitt() {
+  _isf.snittRort = true;
+  issRensa();
 }
 
 async function isfMat() {
@@ -1047,13 +1467,10 @@ async function isfRensaMatningar() {
 // Stänger mätning och snitt (vid projektbyte och när panelen stängs).
 function isfStangVerktyg() {
   const v = _isf.varld;
-  _isf.meny = false;
-  if (v && _isf.snitt) {
-    const clipper = v.components.get(v.OBC.Clipper);
-    clipper.deleteAll();
-    clipper.enabled = false;
-  }
-  _isf.snitt = null;
+  _isko.meny = null;
+  _isf.snittArende = null;
+  _isf.snittRort = false;
+  if (v) issRensa();
   if (v && _isf.mat && _isf.front) {
     _isf.front.then(OBF => { const m = v.components.get(OBF.LengthMeasurement); m.list.clear(); m.enabled = false; }).catch(() => {});
   }
@@ -1110,6 +1527,12 @@ async function isfRitaEgenskaper() {
   if (!panel) return;
   const visa = _isf.egenskaper && isfHarModell();
   panel.classList.toggle('hidden', !visa);
+  // Vykuben flyttar sig undan för panelen.
+  const kub = document.getElementById('isf-kub');
+  if (kub) kub.style.right = visa ? '21rem' : '';
+  // Verktygen hamnar mitt i det som är kvar av bilden.
+  const verktyg = document.getElementById('isf-verktyg');
+  if (verktyg) verktyg.style.left = visa ? 'calc(50% - 10.5rem)' : '';
   if (!visa) return;
   const huvud = (rubrik, under = '') => `
     <div class="shrink-0 flex items-start gap-2 px-3 py-2 border-b border-ads-border">
@@ -1144,27 +1567,34 @@ async function isfRitaEgenskaper() {
 // ── Stänga ────────────────────────────────────────────────────────────────────
 
 function isfStang() {
+  _isfStartNr++;
   const v = _isf.varld;
   _isf.varld = null;
   _isf.startar = null;
   _isf.projektId = null;
   _isf.fel = null;
   _isf.laddade.clear();
+  _isf.modellNr++;
+  _isf.kartRam = null;
   _isf.vantar = false;
-  _isf.behall.clear();
-  _isf.modellMeny = false;
+  _isf.krockar.clear();
+  _isf.doldaElement.clear();
+  _isf.isolerade = null;
+  _isf.visat = null;
   _isf.laddaIgen = false;
   _isf.laddning = null;
   _isf.laddFel = [];
-  _isf.snitt = null;
+  _isf.snittArende = null;
+  _isf.snittRort = false;
   _isf.mat = false;
-  _isf.meny = false;
+  _isko.meny = null;
+  _isko.kub = null;
+  Object.assign(_iss, { lada: null, plan: [], klipp: [], grupp: null, delar: [], over: null, drag: null, fran: null });
+  Object.assign(_iskv, { krock: null, nr: 0, farger: new Map(), malad: new Map(), grupp: null, laddar: false });
   _isf.vald = null;
   _isf.platser.clear();
   _isf.lage.clear();
-  _isf.lador.clear();
   _isf.markor = null;
-  _isf.tonade = false;
   if (!v) return;
   v.observer.disconnect();
   try { v.components.dispose(); } catch (err) { console.warn('Modellvisaren: stängning', err); }
@@ -1176,26 +1606,46 @@ function isfStang() {
 // projektets geometri på den egna datorn, som ACC:s egen synkning.
 
 const ISF_CACHE_DB  = 'forma-lattmodell';
+const ISF_CACHE_VANTA_MS = 2000;
 const ISF_CACHE_MAX = 1.5 * 1024 * 1024 * 1024;
 
+// 'frag' har filerna, 'info' deras storlek och när de användes senast. Då behöver
+// inte alla filer läsas för att se hur mycket plats de tar.
+// Har en annan flik en äldre version av appen öppen går databasen inte att byta
+// förrän den stängs. Frågan ligger då kvar i webbläsarens kö, och nya frågor skulle
+// vänta bakom den. Därför svaras det nej direkt tills just den frågan har gått fram.
 function isfCacheDb() {
   if (!_isf.db) {
     _isf.db = new Promise((klar, fel) => {
-      const r = indexedDB.open(ISF_CACHE_DB, 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('frag', { keyPath: 'nyckel' });
-      r.onsuccess = () => klar(r.result);
-      r.onerror = () => fel(r.error);
+      const r = indexedDB.open(ISF_CACHE_DB, 2);
+      const nej = text => { const l = Promise.reject(new Error(text)); l.catch(() => {}); return l; };
+      // Inget svar alls: samma sak som upptagen.
+      const vakt = setTimeout(() => upptagen(), ISF_CACHE_VANTA_MS);
+      const upptagen = () => { clearTimeout(vakt); fel(new Error('modellcachen är upptagen')); _isf.db = nej('modellcachen är upptagen'); };
+      r.onupgradeneeded = () => {
+        clearTimeout(vakt);
+        for (const n of [...r.result.objectStoreNames]) r.result.deleteObjectStore(n);
+        for (const n of ['frag', 'info']) r.result.createObjectStore(n, { keyPath: 'nyckel' });
+      };
+      r.onsuccess = () => {
+        clearTimeout(vakt);
+        const db = r.result;
+        db.onversionchange = () => { db.close(); _isf.db = null; };
+        klar(db);
+        _isf.db = Promise.resolve(db);
+      };
+      r.onerror = () => { clearTimeout(vakt); fel(r.error); _isf.db = null; };
+      r.onblocked = upptagen;
     });
-    _isf.db.catch(() => { _isf.db = null; });
   }
   return _isf.db;
 }
 
 function isfCacheTx(lage, gor) {
   return isfCacheDb().then(db => new Promise((klar, fel) => {
-    const tx = db.transaction('frag', lage);
-    const ut = gor(tx.objectStore('frag'));
-    tx.oncomplete = () => klar(ut?.result ?? ut);
+    const tx = db.transaction(['frag', 'info'], lage);
+    const ut = gor(tx.objectStore('frag'), tx.objectStore('info'));
+    tx.oncomplete = () => klar(ut instanceof IDBRequest ? ut.result : ut);
     tx.onerror = () => fel(tx.error);
     tx.onabort = () => fel(tx.error);
   }));
@@ -1203,23 +1653,25 @@ function isfCacheTx(lage, gor) {
 
 async function isfCacheHamta(nyckel) {
   const post = await isfCacheTx('readonly', s => s.get(nyckel));
-  if (!post) return null;
-  isfCacheTx('readwrite', s => s.put({ ...post, anvand: Date.now() })).catch(() => {});
+  if (!post?.bytes?.byteLength) return null;
+  isfCacheTx('readwrite', (s, info) => info.put({ nyckel, storlek: post.bytes.byteLength, anvand: Date.now() })).catch(() => {});
   return new Uint8Array(post.bytes);
 }
 
 async function isfCacheSpara(nyckel, bytes) {
-  const alla = await isfCacheTx('readonly', s => s.getAll());
-  let summa = bytes.byteLength + alla.reduce((s, p) => s + (p.nyckel === nyckel ? 0 : p.storlek || 0), 0);
+  // Kopian tas direkt: visaren tar över bytes så fort modellen läses in.
+  const kopia = bytes.slice().buffer;
+  const alla = await isfCacheTx('readonly', (s, info) => info.getAll());
+  let summa = kopia.byteLength + alla.reduce((s, p) => s + (p.nyckel === nyckel ? 0 : p.storlek || 0), 0);
   const bort = [];
   for (const p of alla.filter(p => p.nyckel !== nyckel).sort((a, b) => (a.anvand || 0) - (b.anvand || 0))) {
     if (summa <= ISF_CACHE_MAX) break;
     bort.push(p.nyckel);
     summa -= p.storlek || 0;
   }
-  const kopia = bytes.slice().buffer;
-  await isfCacheTx('readwrite', s => {
-    for (const k of bort) s.delete(k);
-    s.put({ nyckel, bytes: kopia, storlek: kopia.byteLength, anvand: Date.now() });
+  await isfCacheTx('readwrite', (s, info) => {
+    for (const k of bort) { s.delete(k); info.delete(k); }
+    s.put({ nyckel, bytes: kopia });
+    info.put({ nyckel, storlek: kopia.byteLength, anvand: Date.now() });
   });
 }

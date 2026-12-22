@@ -30,6 +30,8 @@ function logout() {
   sessionStorage.removeItem('aps_id_token');
   sessionStorage.removeItem('aps_refresh_token');
   sessionStorage.removeItem('aps_expires_at');
+  // Kommentarer ur ärendena ska inte ligga kvar i webbläsaren efter utloggning.
+  for (const k of Object.keys(localStorage)) if (k.startsWith('is-kommentarer:')) localStorage.removeItem(k);
   window.location.href = window.location.pathname;
 }
 

@@ -29,7 +29,7 @@ const _isv = {
   hojd:      isvLasVal('isv-hojd', 48),      // modellrutans höjd i procent
 };
 
-const ISV_YTOR = ['alla', 'clash'];
+const ISV_YTOR = ['alla', 'clash', 'bcf'];
 
 function isvLasVal(nyckel, standard) {
   try { const v = JSON.parse(localStorage.getItem(nyckel)); return v ?? standard; } catch { return standard; }
@@ -40,7 +40,12 @@ function isvSparaVal(nyckel, varde) {
 }
 
 function isvVisas() {
-  return _isv.pa && ISV_YTOR.includes(_is.yta) && !!_is.hamtad && !_is.valjProjekt;
+  return _isv.pa && (ibcfVisas() || (ISV_YTOR.includes(_is.yta) && !!_is.hamtad && !_is.valjProjekt));
+}
+
+// Ärendena i listan ovanför modellen: BCF-filens eller de som lästs ur ACC.
+function isvArenden() {
+  return ibcfVisas() ? _ibcf.arenden : isAllaArenden();
 }
 
 // En fils lineage-URN utan versions- och frågedel (ärendets linkedDocuments.urn
@@ -65,6 +70,7 @@ function isvFoljProjekt() {
 
 // Projektet vars modell visas: det senast klickade ärendets, annars det första.
 function isvProjektId() {
+  if (ibcfVisas()) return _ibcf.pid;
   if (_isv.projektId && _is.projekt.has(_isv.projektId)) return _isv.projektId;
   return [..._is.projekt.keys()][0] || null;
 }
@@ -127,7 +133,9 @@ function isvFastsatt() {
   const plats = document.getElementById('isv-plats');
   if (!plats) return;
   if (!_isv.ruta) _isv.ruta = isvSkapaRuta();
-  plats.appendChild(_isv.ruta);
+  // Modellen ligger under listan, eller i den stora vyn (issues-kontroller.js).
+  const stor = iskoStorPlats();
+  if (_isv.ruta.parentElement !== (stor || plats)) (stor || plats).appendChild(_isv.ruta);
   // Visaren visar ett annat projekt än det valda: byt. Redan hämtade filer
   // ligger kvar i IndexedDB och i IFC-indexet, så inget hämtas eller
   // omvandlas igen, bara läses in från webbläsarens lager.
@@ -136,7 +144,7 @@ function isvFastsatt() {
     _isv.byte = pid;
     Promise.resolve(isfVisaProjekt(pid)).finally(() => { _isv.byte = null; });
   }
-  isvLasPlaceringar();
+  if (!ibcfVisas()) isvLasPlaceringar();
   isvRitaRad();
 }
 
@@ -148,6 +156,9 @@ function isvSkapaRuta() {
     <div class="relative flex-1 min-h-0">
       <div id="isv-visare" class="absolute inset-0"></div>
       <div id="isv-meddelande" class="absolute inset-0 flex items-center justify-center pointer-events-none"></div>
+      <div id="isf-krock" class="absolute top-2 left-2 z-20 overflow-y-auto" style="max-height: calc(100% - 16px)"></div>
+      <div id="isf-kub" class="absolute top-2 right-2 z-10"></div>
+      <div id="isf-matt" class="hidden absolute top-3 left-1/2 -translate-x-1/2 z-20 px-2.5 py-1 rounded bg-be-charcoal text-white text-xs font-medium pointer-events-none"></div>
       <div id="isf-verktyg" class="absolute bottom-3 left-1/2 -translate-x-1/2 z-20"></div>
       <div id="isf-egenskaper" class="hidden absolute top-2 right-2 bottom-2 w-80 z-20 flex flex-col bg-white/95 border border-ads-border rounded shadow-lg text-xs"></div>
     </div>`;
@@ -168,20 +179,18 @@ function isvRitaRad() {
       <button onclick="isvSteg(-1)" class="px-1.5 py-0.5 border border-ads-border rounded-l hover:border-ads-blue">‹ Föregående</button>
       <button onclick="isvSteg(1)" class="px-1.5 py-0.5 border border-l-0 border-ads-border rounded-r hover:border-ads-blue">Nästa ›</button>
     </span>
-    <span class="font-semibold text-ads-text">${a ? `#${a.nr}` : ''}</span>
+    <span class="font-semibold text-ads-text">${a ? `#${vkEsc(a.nr)}` : ''}</span>
     <span class="text-ads-muted truncate">${a ? vkEsc(a.rubrik) : 'Klicka på ett ärende i listan.'}</span>
     <span class="${_isv.fel ? 'text-red-700' : 'text-ads-muted'} whitespace-nowrap">${vkEsc(_isv.status || isfStatus())}</span>
     <div class="flex-1"></div>
     ${isfArendeVisas() ? `
-      <label class="flex items-center gap-1 cursor-pointer text-ads-muted whitespace-nowrap" title="Visa elementen vid markören tydligt och resten genomskinligt">
-        <input type="checkbox" ${_isf.tona ? 'checked' : ''} onchange="isfVaxlaTona()" class="accent-ads-blue" /> Tona ner omgivningen</label>
       <span class="flex items-center whitespace-nowrap">
         <button onclick="isfTillArendetsVy()" title="Ärendets egen vy, som den sparades i Model Coordination. Återställer det du ändrat för hand."
                 class="px-1.5 py-0.5 border rounded-l ${_isf.arendePlan ? 'border-ads-border hover:border-ads-blue' : 'border-ads-blue bg-ads-blue text-white'}">Ärendets vy</button>
         <button onclick="isfVaxlaPlan()" title="Visa ärendets läge uppifrån, som en planritning. Klicka igen för att gå tillbaka."
                 class="px-1.5 py-0.5 border border-l-0 rounded-r ${_isf.arendePlan ? 'border-ads-blue bg-ads-blue text-white' : 'border-ads-border hover:border-ads-blue'}">Plan</button>
       </span>` : ''}
-    <button onclick="isvVaxla()" class="text-ads-muted hover:text-ads-text" title="Stäng modellen">✕</button>`;
+    <button onclick="${_isko.stor ? 'iskoVaxlaStor()' : 'isvVaxla()'}" class="text-ads-muted hover:text-ads-text" title="${_isko.stor ? 'Tillbaka till listan' : 'Stäng modellen'}">✕</button>`;
 
   // Meddelandet mitt i modellrutan (inget valt underlag, laddar, fel).
   const medd = document.getElementById('isv-meddelande');
@@ -209,6 +218,7 @@ function isvSattStatus(text, fel = false) {
 const ISV_RADLAGE = {
   ejPlacerad: 'Inte placerat i någon modell',
   utanfor:    'Finns inte i den lätta modellen',
+  borta:      'Elementen finns inte i modellen',   // men platsen går att visa: kan vara löst
 };
 
 // Läser placeringen för alla ärenden i de hämtade projekten, en gång per projekt.
@@ -236,21 +246,22 @@ function isvLasPlaceringar() {
 // lätta modell (isfKartlagg).
 function isvRadLage(id) {
   if (!_isv.arenden.has(id)) return null;
-  if (!_isv.arenden.get(id)) return 'ejPlacerad';
-  return isfArendeLage(id) === 'nej' ? 'utanfor' : null;
+  const lank = _isv.arenden.get(id), lage = isfArendeLage(id);
+  if (!lank || (lank.bcf && !lank.bcf.delar.length && !lank.bcf.kamera)) return 'ejPlacerad';
+  return lage === 'nej' ? 'utanfor' : lage === 'borta' ? 'borta' : null;
 }
 
 // Markerar aktiv rad och tonar ner raderna som inte kan visas i modellen.
 function isvRitaRadlagen() {
   const a = _isv.aktiv;
-  const perId = new Map(isAllaArenden().map(x => [x.id, x]));
+  const perId = new Map(isvArenden().map(x => [x.id, x]));
   document.querySelectorAll('tr[data-isv]').forEach(tr => {
     const id = tr.dataset.isv;
     const aktiv = !!a && id === a.id;
     const lage = isvRadLage(id);
     tr.style.boxShadow  = aktiv ? 'inset 3px 0 0 #0696D7' : '';
     tr.style.background = aktiv ? 'rgba(6, 150, 215, 0.08)' : '';
-    tr.style.opacity    = lage && !aktiv ? '0.45' : '';
+    tr.style.opacity    = lage && lage !== 'borta' && !aktiv ? '0.45' : '';
     tr.dataset.isvLage  = lage || '';
 
     // Förklaringen läggs under rubriken (eller i första kolumnen efter rutan).
@@ -265,6 +276,7 @@ function isvRitaRadlagen() {
     cell.appendChild(text);
   });
   isvRitaDetaljrad();
+  iskoRitaLista();
 }
 
 // ── Det valda ärendet öppnas ──────────────────────────────────────────────────
@@ -273,6 +285,7 @@ function isvRitaRadlagen() {
 // (sidor om 100) och bilden via en signerad nedladdningsadress.
 
 function isvRitaDetaljrad() {
+  iskoRitaDetalj();
   document.querySelectorAll('tr.isv-detalj').forEach(tr => tr.remove());
   const a = _isv.aktiv;
   if (!a || _isv.hopfallt === a.id) return;
@@ -324,6 +337,8 @@ function isvDetaljHtml(a, d) {
 async function isvLasDetaljer(a) {
   const d = { laddar: true, beskrivning: '', bild: null, bildLaddar: false, kommentarer: [], fel: null };
   _isv.detaljer.set(a.id, d);
+  const bcf = ibcfArende(a.id);
+  if (bcf) { await ibcfLasDetaljer(bcf, d); return isvRitaDetaljrad(); }
   try {
     const bas = `/construction/issues/v1/projects/${a.accId}/issues/${a.id}`;
     const [ra, kommentarer] = await Promise.all([
@@ -406,7 +421,7 @@ function isvVisa(a) {
   if (!a) return;
   // Ett nytt ärende öppnas alltid; klick på det valda öppnar det igen om det stängts.
   _isv.hopfallt = null;
-  _isv.aktiv = { id: a.id, nr: a.nr, rubrik: a.rubrik, projekt: a.projekt, accId: a.accId, projektId: a.projektId };
+  _isv.aktiv = { id: a.id, nr: a.nr, rubrik: a.rubrik, status: a.status, skapat: a.ra?.createdAt || a.skapat, projekt: a.projekt, accId: a.accId, projektId: a.projektId };
   _isv.lank  = _isv.arenden.get(a.id) || null;
   _isv.status = '';
   _isv.fel = false;
@@ -417,18 +432,27 @@ function isvVisa(a) {
     isfVisaProjekt(a.projektId);
   }
   isvRitaRad();
+  // Klickas ett ärende innan placeringarna är lästa, öppnas det igen när de är det.
+  if (!_isv.arenden.has(a.id)) {
+    _isv.placeringar.get(a.projektId)?.then(() => {
+      if (_isv.aktiv?.id !== a.id || _isv.lank || !_isv.arenden.get(a.id)) return;
+      _isv.lank = _isv.arenden.get(a.id);
+      isvRitaRad();
+      isfGaTillArende(_isv.aktiv, _isv.lank);
+    }, () => {});
+  }
   isfGaTillArende(_isv.aktiv, _isv.lank);
 }
 
 // Föregående/Nästa och piltangenterna: bara ärenden som kan visas i modellen.
 function isvSteg(riktning) {
-  const rader = [...document.querySelectorAll('tr[data-isv]')].filter(tr => !tr.dataset.isvLage);
+  const rader = [...document.querySelectorAll('tr[data-isv]')].filter(tr => !tr.dataset.isvLage || tr.dataset.isvLage === 'borta');
   if (!rader.length) return;
   const nu = rader.findIndex(tr => tr.dataset.isv === _isv.aktiv?.id);
   const nasta = rader[nu < 0 ? (riktning > 0 ? 0 : rader.length - 1) : Math.min(rader.length - 1, Math.max(0, nu + riktning))];
   if (!nasta || nasta.dataset.isv === _isv.aktiv?.id) return;
   nasta.scrollIntoView({ block: 'nearest' });
-  isvVisa(isAllaArenden().find(x => x.id === nasta.dataset.isv));
+  isvVisa(isvArenden().find(x => x.id === nasta.dataset.isv));
 }
 
 document.addEventListener('keydown', e => {
@@ -440,6 +464,7 @@ document.addEventListener('keydown', e => {
 });
 
 function isvStang() {
+  if (_isko.stor) iskoVaxlaStor();
   isfStang();
   _isv.ruta = null;
   _isv.aktiv = null;

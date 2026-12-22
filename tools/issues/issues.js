@@ -82,6 +82,8 @@ function isOppnaFlik() {
   // det in direkt, och fler projekt läggs till via "Projekt".
   const aktuellt = _currentProject?.id;
   isvFoljProjekt();
+  if (_ibcf.pid && _ibcf.pid !== aktuellt) ibcfStang();
+  if (ibcfVisas()) return isRita();
   if (aktuellt && !_is.projekt.has(aktuellt) && !_is.laddar) {
     _is.valda = new Set([aktuellt]);
     _is.valjProjekt = false;
@@ -483,6 +485,7 @@ function isHuvudHtml() {
           ${_is.hamtad ? `${antalProjekt} projekt · hämtat ${_is.hamtad.toLocaleString('sv-SE')}` : 'Direkt från ACC, över valda projekt'}
         </p>
       </div>
+      ${ibcfFlikHtml()}
       ${_is.hamtad && !_is.valjProjekt ? `
         <nav class="flex items-center bg-ads-gray rounded p-0.5 ml-2">
           ${[['start', 'Start'], ['admin', 'Admin'], ['clash', 'Clash'], ['medlem', 'Medlemmar'], ['alla', 'Alla ärenden']].map(([y, t]) => `
@@ -490,22 +493,26 @@ function isHuvudHtml() {
                     class="px-3 py-1 text-xs font-medium rounded ${_is.yta === y ? 'bg-white shadow-sm text-ads-text' : 'text-ads-muted hover:text-ads-text'}">${t}</button>`).join('')}
         </nav>` : ''}
       <div class="flex-1"></div>
+      ${!_is.hamtad && ibcfVisas() ? isvKnappHtml() : ''}
+      ${_currentProject ? bhKnapp('ibcfValjFil()', 'Öppna BCF', 'title="Följ upp ärenden ur en BCF-fil från ACC. Filen läses bara i din webbläsare."') : ''}
       ${_is.hamtad ? `
-        ${_is.valjProjekt ? '' : isvKnappHtml()}
+        ${_is.valjProjekt && !ibcfVisas() ? '' : isvKnappHtml()}
         ${bhKnapp('isVaxlaProjektval()', `Projekt (${_is.valda.size}) ▾`)}
-        ${_is.yta === 'alla' ? '' : bhKnapp('isHamta()', 'Uppdatera', _is.laddar ? 'disabled' : '')}
+        ${_is.yta === 'alla' || ibcfVisas() ? '' : bhKnapp('apsFragaIgen(); isHamta()', 'Uppdatera', _is.laddar ? 'disabled' : '')}
         ${_is.yta === 'alla' ? bhKnapp('isOppnaDialog(\'vyer\')', 'Redigera vyer') : ''}
         ${bhKnapp('isOppnaDialog(\'inst\')', 'Inställningar')}` : ''}
     </div>`;
 }
 
 function isKroppHtml() {
+  if (ibcfVisas()) return ibcfHtml();
   if (_is.laddar) {
     return `<div class="max-w-xl mx-auto mt-16">${vkLaddarKort('§').replace('§', `<span id="is-framsteg">${isFramstegText()}</span>`)}</div>`;
   }
   const fel = _is.fel ? `
     <div class="mx-5 mt-4 p-3 rounded border border-red-200 bg-red-50 text-xs text-red-800">
       ${_is.fel.map(f => `<div>${vkEsc(f)}</div>`).join('')}
+      <div class="mt-2">Du kan följa upp ärendena ändå: exportera dem som BCF i ACC och <button onclick="ibcfValjFil()" class="text-ads-blue hover:underline">öppna filen här</button>.</div>
     </div>` : '';
   if (_is.valjProjekt || !_is.hamtad) return fel + isProjektvalHtml();
   const yta = { start: isStartHtml, admin: isAdminHtml, clash: isClashHtml, medlem: isMedlemHtml, alla: isDashboardHtml }[_is.yta] || isStartHtml;
