@@ -247,6 +247,42 @@ function issPlanAxlar(n) {
 }
 
 // Lägger handtagen på plats. Körs före varje bild, eftersom storleken följer kameran.
+// En lådas sida ligger ofta utanför bilden när man är nära krocken. Handtaget
+// flyttas då in mot det man tittar på, så att det alltid går att ta i. Med n
+// (sidans normal) flyttas det rakt ut från blickpunkten mot sidan.
+function issSynligPunkt(p, n) {
+  const v = _isf.varld;
+  const T = v.THREE;
+  const kam = v.world.camera.three;
+  const b = v.behallare.clientWidth || 1, h = v.behallare.clientHeight || 1;
+  const q = new T.Vector3();
+  // Marginaler i bildpunkter: verktygen ligger nederst, kortet Krock uppe till
+  // vänster och egenskaperna till höger.
+  const kort = document.getElementById('isf-krock'), kb = kort?.offsetWidth || 0, kh = kort?.offsetHeight || 0;
+  const panel = document.getElementById('isf-egenskaper')?.offsetWidth || 0;
+  const syns = x => {
+    q.copy(x).applyMatrix4(kam.matrixWorldInverse);
+    if (q.z > -kam.near) return false;
+    q.applyMatrix4(kam.projectionMatrix);
+    const px = (q.x + 1) / 2 * b, py = (1 - q.y) / 2 * h;
+    if (px < kb + 30 && py < kh + 30) return false;
+    return px > 60 && px < b - 60 - panel && py > 50 && py < h - Math.min(130, h * 0.35);
+  };
+  if (syns(p)) return p;
+  const { mitt, halv, vrid } = _iss.lada;
+  // Blickpunkten, hållen inne i lådan.
+  const d = v.world.camera.controls.getTarget(new T.Vector3()).sub(mitt);
+  const fran = mitt.clone();
+  for (const k of [0, 1, 2]) { const ax = issAxel(k, vrid), g = halv.getComponent(k) * 0.95; fran.addScaledVector(ax, Math.max(-g, Math.min(g, d.dot(ax)))); }
+  if (!syns(fran)) return p;
+  const till = n ? fran.clone().addScaledVector(n, p.clone().sub(fran).dot(n)) : p;
+  if (n && syns(till)) return till;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 12; i++) { const t = (lo + hi) / 2; if (syns(q.clone().lerpVectors(fran, till, t))) lo = t; else hi = t; }
+  // Vridringen stannar på halva vägen, så att den inte hamnar på nedåtpilen.
+  return fran.clone().lerp(till, n ? lo : lo * 0.5);
+}
+
 function issPlacera() {
   if (!_iss.grupp?.visible) return;
   const T = _isf.varld.THREE;
@@ -262,11 +298,11 @@ function issPlacera() {
       if (d.slag === 'sida') {
         const [axel, rikt] = ISS_SIDOR[d.index];
         const n = issAxel(axel, vrid).multiplyScalar(rikt);
-        satt(d.h, mitt.clone().addScaledVector(n, halv.getComponent(axel)), new T.Quaternion().setFromUnitVectors(upp, n));
+        satt(d.h, issSynligPunkt(mitt.clone().addScaledVector(n, halv.getComponent(axel)), n), new T.Quaternion().setFromUnitVectors(upp, n));
       } else {
         const horn = mitt.clone().addScaledVector(issAxel(0, vrid), halv.x).addScaledVector(issAxel(2, vrid), halv.z);
         horn.y -= halv.y;
-        satt(d.h, horn, new T.Quaternion());
+        satt(d.h, issSynligPunkt(horn), new T.Quaternion());
       }
     }
     return;
@@ -314,6 +350,16 @@ function issMarkera(del) {
   _iss.over = del;
   _isf.varld.behallare.style.cursor = del ? 'grab' : '';
   _isf.varld.rita();
+}
+
+// Lådans vridning: hur långt musen är i sidled på skärmen, 0,3 grader per
+// bildpunkt. Lika känsligt var handtaget än sitter.
+function issSidled(strale, p) {
+  const T = _isf.varld.THREE;
+  const kam = _isf.varld.world.camera.three;
+  const traff = strale.intersectPlane(new T.Plane().setFromNormalAndCoplanarPoint(kam.getWorldDirection(new T.Vector3()), p), new T.Vector3());
+  if (!traff) return null;
+  return traff.sub(p).dot(new T.Vector3(1, 0, 0).applyQuaternion(kam.quaternion)) / issMeterPerPx(p) * 0.3 * Math.PI / 180;
 }
 
 // Ses en vridning från kanten? 0 = nej, annars tecknet: åt vilket håll handtaget
@@ -366,16 +412,16 @@ function issKopplaMus(behallare) {
       const [axel, rikt] = ISS_SIDOR[del.index];
       const { mitt, halv, vrid } = _iss.lada;
       const n = issAxel(axel, vrid).multiplyScalar(rikt);
-      Object.assign(drag, { axel, n, p: mitt.clone().addScaledVector(n, halv.getComponent(axel)), mitt: mitt.clone(), halv: halv.getComponent(axel) });
+      Object.assign(drag, { axel, n, p: del.h.position.clone(), mitt: mitt.clone(), halv: halv.getComponent(axel) });
       drag.t0 = issLangs(ray, drag.p, n);
     } else if (del.slag === 'flytta') {
       const p = _iss.plan[del.index];
       Object.assign(drag, { n: p.normal.clone(), p: p.punkt.clone() });
       drag.t0 = issLangs(ray, drag.p, drag.n);
     } else if (del.slag === 'vrid') {
-      Object.assign(drag, { axel: new T.Vector3(0, 1, 0), vrid: _iss.lada.vrid, p: _iss.lada.mitt.clone().setY(del.h.position.y) });
-      drag.kant = issFranKant(ray, drag.axel, ray.direction.clone().negate());
-      drag.v0 = issVinkel(ray, drag.p, drag.axel, drag.kant);
+      Object.assign(drag, { axel: new T.Vector3(0, 1, 0), vrid: _iss.lada.vrid, p: del.h.position.clone() });
+      drag.sidled = true;
+      drag.v0 = issSidled(ray, drag.p);
     } else {
       const p = _iss.plan[del.index >> 1];
       Object.assign(drag, { axel: issPlanAxlar(p.normal)[del.index & 1], n: p.normal.clone(), p: p.punkt.clone() });
@@ -432,7 +478,7 @@ function issDra(ray, steg) {
       issVisaMatt(m(Math.abs(flytt)));
     }
   } else {
-    const vinkel = issVinkel(ray, d.p, d.axel, d.kant);
+    const vinkel = d.sidled ? issSidled(ray, d.p) : issVinkel(ray, d.p, d.axel, d.kant);
     if (vinkel == null) return;
     let vrid = vinkel - d.v0;
     vrid = Math.atan2(Math.sin(vrid), Math.cos(vrid));

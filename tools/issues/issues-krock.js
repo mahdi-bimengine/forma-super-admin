@@ -28,11 +28,13 @@ const _iskr = {
   element: new Map(),   // "projekt|version-urn|id" → { guid, ext, namn } eller null
   katalog: new Map(),   // "projekt|version-urn" → löfte om { indexId, karta }
   par:     new Map(),   // ärende-id → löfte: { par: [...], fel } (iskrPar)
+  vila:    null,        // { till, fel }: Autodesk nekade nyss, fråga inte igen förrän då
 };
 
 const ISKR_MAX_PAR      = 60;     // så många krockar per ärende slås upp
 const ISKR_MAX_TRI_PAR  = 3e6;    // tak för triangeljämförelser per krock
 const ISKR_MAX_KANDIDAT = 40;     // element som provas när krocken räknas ut ur geometrin
+const ISKR_VILA_MS     = 3 * 60e3; // så länge vilar frågorna när Autodesk har nekat (403, 429)
 const ISKR_NAL_M        = 0.3;    // element så här nära nålen räknas som "vid nålen"
 
 // ── 1. Clashgruppen ───────────────────────────────────────────────────────────
@@ -179,6 +181,7 @@ function iskrRadGuid(r) {
 // { lineage, guid, ext, namn }. Tomt om ärendet inte hör till någon clashgrupp.
 function iskrPar(pid, arendeId, nal) {
   if (!_iskr.par.has(arendeId)) {
+    if (_iskr.vila?.till > Date.now()) return Promise.reject(new Error(_iskr.vila.fel));
     const lofte = (async () => {
       const grupper = (await iskrGrupper(pid)).get(arendeId) || [];
       const ut = [];
@@ -195,7 +198,11 @@ function iskrPar(pid, arendeId, nal) {
       }
       return { par: ut, totalt };
     })();
-    lofte.catch(() => _iskr.par.delete(arendeId));
+    lofte.catch(err => {
+      _iskr.par.delete(arendeId);
+      const fel = String(err.message || err);
+      if (/\b(403|429)\b/.test(fel)) _iskr.vila = { till: Date.now() + ISKR_VILA_MS, fel };
+    });
     _iskr.par.set(arendeId, lofte);
   }
   return _iskr.par.get(arendeId);
@@ -211,15 +218,19 @@ function iskrLineage(urn) {
 // Revits regel UniqueId → GlobalId. Sist Revits ElementId, som IFC-exporten
 // skriver i Tag. Det numret är bara unikt inom en Revit-fil, så det godtas bara
 // om exakt ett element i hela den lätta modellen har det.
+function iskrGuider(sida) {
+  return [...new Set([sida.guid, isfArIfcGuid(sida.ext) ? sida.ext : null, isfRevitTillIfcGuid(sida.ext)].filter(Boolean))];
+}
+
 async function iskrHitta(sida) {
   const v = _isf.varld;
-  const guider = [...new Set([sida.guid, isfArIfcGuid(sida.ext) ? sida.ext : null, isfRevitTillIfcGuid(sida.ext)].filter(Boolean))];
+  const guider = iskrGuider(sida);
   const modeller = [...v.fm.list.values()].sort((a, b) => (b.modelId === sida.lineage) - (a.modelId === sida.lineage));
   if (guider.length) {
     for (const m of modeller) {
       const ids = await m.getLocalIdsByGuids(guider).catch(() => []);
       const id = ids.find(x => x != null);
-      if (id != null) return { modelId: m.modelId, localId: id };
+      if (id != null) { iskrMinnsFil(sida.lineage, m.modelId); return { modelId: m.modelId, localId: id }; }
     }
   }
   const revitId = /-([0-9a-f]{8})$/i.exec(sida.ext || '')?.[1];
@@ -232,6 +243,16 @@ async function iskrHitta(sida) {
     if (traffar.length > 1) return null;
   }
   return traffar[0] || null;
+}
+
+// Vilken IFC-fil en Revit-fils element ligger i går bara att veta när ett element
+// har hittats. Det sparas i webbläsaren, så att rätt IFC laddas först nästa gång.
+function iskrMinnsFil(lineage, modelId) {
+  if (!lineage || lineage === modelId) return;
+  const nyckel = `isf-revit-ifc:${_isf.projektId}`, karta = isvLasVal(nyckel, {});
+  if ((karta[lineage] || []).includes(modelId)) return;
+  karta[lineage] = [...(karta[lineage] || []), modelId];
+  isvSparaVal(nyckel, karta);
 }
 
 // ── 2. Krocken ur geometrin ───────────────────────────────────────────────────
@@ -281,12 +302,79 @@ async function iskrSkarning(a, b) {
     const inne = await iskrInuti(a, b) || await iskrInuti(b, a);
     if (inne) return { typ: 'inuti', lada: gemensam, mitt: gemensam.getCenter(new T.Vector3()) };
   }
-  // Mitt emellan de två punkter på lådorna som ligger närmast varandra.
-  const pa = la.clampPoint(lb.getCenter(new T.Vector3()), new T.Vector3());
-  const pb = lb.clampPoint(pa, new T.Vector3());
-  la.clampPoint(pb, pa);
-  const lada = new T.Box3().setFromPoints([pa, pb]);
-  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: pa.distanceTo(pb) };
+  const n = await iskrNarmast(a, b, la, lb);
+  const lada = new T.Box3().setFromPoints([n.pa, n.pb]);
+  return { typ: 'nara', lada, mitt: lada.getCenter(new T.Vector3()), avstand: n.avstand };
+}
+
+// Kortaste avståndet mellan två elements ytor, och punkterna där. Är elementen för
+// stora för att räknas igenom blir avstand null (platsen är då ungefärlig).
+const ISKR_MAX_NARA = 2e7;
+
+async function iskrNarmast(a, b, la, lb) {
+  const T = _isf.varld.THREE;
+  const V = () => new T.Vector3();
+  const [{ tri: A }, { tri: B }] = await Promise.all([iskrTrianglar(a), iskrTrianglar(b)]);
+  const ut = { pa: V(), pb: V(), d2: Infinity };
+  // Ett första mått mellan utspridda hörn räcker för att sålla bort nästan allt.
+  const p = V(), q = V();
+  const glest = t => { const steg = Math.max(1, Math.ceil(t.length / 3 / 300)), l = []; for (let i = 0; i < t.length; i += 3 * steg) l.push(new T.Vector3(t[i], t[i + 1], t[i + 2])); return l; };
+  const gb = glest(B);
+  for (const x of glest(A)) for (const y of gb) { const d = x.distanceToSquared(y); if (d < ut.d2) { ut.d2 = d; ut.pa.copy(x); ut.pb.copy(y); } }
+  if (!Number.isFinite(ut.d2)) {   // geometri saknas: lådorna får räcka
+    la.clampPoint(lb.getCenter(p), ut.pa);
+    lb.clampPoint(ut.pa, ut.pb);
+    return { ...ut, avstand: null };
+  }
+  const urval = (t, lada) => {
+    const l = [];
+    for (let i = 0; i < t.length; i += 9) {
+      const tr = new T.Triangle(...[0, 3, 6].map(k => new T.Vector3(t[i + k], t[i + k + 1], t[i + k + 2])));
+      const box = new T.Box3().setFromPoints([tr.a, tr.b, tr.c]);
+      const d2 = iskrLadAvstand2(box, lada);
+      if (d2 < ut.d2) l.push({ tr, box, d2 });
+    }
+    return l.sort((x, y) => x.d2 - y.d2);
+  };
+  const ta = urval(A, lb), tb = urval(B, la);
+  const prova = (x, y) => { const d = x.distanceToSquared(y); if (d < ut.d2) { ut.d2 = d; ut.pa.copy(x); ut.pb.copy(y); } };
+  let prov = 0;
+  for (const x of ta) {
+    if (x.d2 >= ut.d2) break;
+    for (const y of tb) {
+      if (y.d2 >= ut.d2) break;
+      if (++prov > ISKR_MAX_NARA) return { ...ut, avstand: null };
+      if (iskrLadAvstand2(x.box, y.box) >= ut.d2) continue;
+      const ha = [x.tr.a, x.tr.b, x.tr.c], hb = [y.tr.a, y.tr.b, y.tr.c];
+      for (const h of ha) { y.tr.closestPointToPoint(h, q); prova(h, q); }
+      for (const h of hb) { x.tr.closestPointToPoint(h, q); prova(q, h); }
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { iskrStrackor(ha[i], ha[(i + 1) % 3], hb[j], hb[(j + 1) % 3], p, q); prova(p, q); }
+    }
+  }
+  return { ...ut, avstand: Math.sqrt(ut.d2) };
+}
+
+function iskrLadAvstand2(a, b) {
+  let d2 = 0;
+  for (const k of ['x', 'y', 'z']) d2 += Math.max(0, a.min[k] - b.max[k], b.min[k] - a.max[k]) ** 2;
+  return d2;
+}
+
+// Punkterna p på p1–q1 och q på p2–q2 som ligger närmast varandra.
+function iskrStrackor(p1, q1, p2, q2, p, q) {
+  const klam = x => Math.min(1, Math.max(0, x));
+  const d1 = q1.clone().sub(p1), d2 = q2.clone().sub(p2), w = p1.clone().sub(p2);
+  const a = d1.dot(d1), e = d2.dot(d2), f = d2.dot(w), c = d1.dot(w), b = d1.dot(d2);
+  let s = 0, t = 0;
+  if (a > 1e-14 && e > 1e-14) {
+    const n = a * e - b * b;
+    s = n > 1e-14 * a * e ? klam((b * f - c * e) / n) : 0;
+    t = (b * s + f) / e;
+    if (t < 0) { t = 0; s = klam(-c / a); } else if (t > 1) { t = 1; s = klam((b - c) / a); }
+  } else if (a > 1e-14) s = klam(-c / a);
+  else if (e > 1e-14) t = klam(f / e);
+  p.copy(p1).addScaledVector(d1, s);
+  q.copy(p2).addScaledVector(d2, t);
 }
 
 // Ligger a inne i b? En stråle från en punkt på a korsar b:s ytor ett udda antal gånger.

@@ -411,7 +411,7 @@ function isvVisa(a) {
   if (!a) return;
   // Ett nytt ärende öppnas alltid; klick på det valda öppnar det igen om det stängts.
   _isv.hopfallt = null;
-  _isv.aktiv = { id: a.id, nr: a.nr, rubrik: a.rubrik, projekt: a.projekt, accId: a.accId, projektId: a.projektId };
+  _isv.aktiv = { id: a.id, nr: a.nr, rubrik: a.rubrik, status: a.status, projekt: a.projekt, accId: a.accId, projektId: a.projektId };
   _isv.lank  = _isv.arenden.get(a.id) || null;
   _isv.status = '';
   _isv.fel = false;

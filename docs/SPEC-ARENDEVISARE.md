@@ -22,7 +22,12 @@ editable, and rule 4's standard view is closer.
   tilt), dragged in the view (`issues-snitt.js`). A new issue resets them.
 - **Controls:** toolbar, view cube, right-click menu and a full-window view with
   the issue list (`issues-kontroller.js`).
-- **Loading:** the issue's own models first, the rest afterwards.
+- **Loading:** the issue's own models first, the rest afterwards. A clash between
+  Revit files loads the IFC with the same file name first; the right IFC is
+  remembered in the browser once an element has been found.
+- **No longer clashing:** the card gives the real distance between the surfaces.
+- **Autodesk refuses (403 or 429):** the card says so and offers a retry. The app
+  waits three minutes before it asks again by itself.
 
 Tested 2026-12-22 with a made-up building in a local copy, with made-up answers
 from ACC: 33 of 33 clashes landed within about 1 mm across the element, also

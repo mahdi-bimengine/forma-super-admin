@@ -11,6 +11,7 @@
 const _iskv = {
   krock:  null,       // svaret från iskrKrockar
   nr:     0,          // krocken som visas
+  malad:  new Map(),  // detsamma som farger, men det som faktiskt är målat just nu (iskvMala)
   farger: new Map(),  // modell-id → Map(element → '#färg'), läggs tillbaka när en markering tas bort (isfMarkera)
   grupp:  null,       // överlagrets linjer och ytor
   laddar: false,
@@ -75,16 +76,41 @@ async function iskvOmgivningNu() {
 // ── Krocken ───────────────────────────────────────────────────────────────────
 
 async function iskvRensa() {
-  const v = _isf.varld;
+  _iskvNr++;
   iskvRensaLager();
-  const farger = _iskv.farger;
   _iskv.farger = new Map();
   _iskv.krock = null;
   _iskv.nr = 0;
   _iskv.laddar = false;
   iskvRitaKort();
-  if (!v || !farger.size) return;
-  for (const [id, karta] of farger) await isfAterstallFarg(id, [...karta.keys()]);
+  await iskvMala();
+}
+
+let _iskvNr = 0;   // räknas upp vid varje byte av krock; en äldre körning slutar då
+
+// Målar om så att modellen stämmer med _iskv.farger. En körning åt gången, så att
+// ett snabbt byte av ärende aldrig lämnar kvar det förra ärendets rött och grönt.
+let _iskvMalKo = Promise.resolve();
+
+function iskvMala() {
+  _iskvMalKo = _iskvMalKo.then(async () => {
+    if (!_isf.varld) return;
+    const ska = _iskv.farger, ar = _iskv.malad;
+    for (const [id, karta] of ar) {
+      const bort = [...karta.keys()].filter(e => !ska.get(id)?.has(e));
+      if (!bort.length) continue;
+      bort.forEach(e => karta.delete(e));
+      await isfAterstallFarg(id, bort);
+    }
+    for (const [id, karta] of ska) for (const farg of [ISKV_FARG_A, ISKV_FARG_B]) {
+      if (!ar.has(id)) ar.set(id, new Map());
+      const nya = [...karta].filter(([e, f]) => f === farg && ar.get(id).get(e) !== f).map(([e]) => e);
+      if (!nya.length) continue;
+      nya.forEach(e => ar.get(id).set(e, farg));
+      await isfFargaElement(id, nya, farg);
+    }
+  }).catch(err => console.warn('Modellvisaren: krockens färger', err));
+  return _iskvMalKo;
 }
 
 function iskvRensaLager() {
@@ -97,25 +123,26 @@ function iskvRensaLager() {
 // Färgar alla ärendets krockande element och visar krock nummer nr. Svarar med
 // krockens plats (iskrPlats).
 async function iskvVisa(krock, nr = 0) {
-  const v = _isf.varld;
-  const ny = _iskv.krock !== krock;
+  const min = ++_iskvNr;
   _iskv.krock = krock;
   _iskv.nr = nr;
   _iskv.laddar = false;
   const par = krock.par[nr];
   if (!par) { iskvRitaKort(); return null; }
-  if (ny) {
-    for (const p of krock.par) for (const [e, farg] of [[p.a, ISKV_FARG_A], [p.b, ISKV_FARG_B]]) {
-      if (!e) continue;
-      if (!_iskv.farger.has(e.modelId)) _iskv.farger.set(e.modelId, new Map());
-      if (!_iskv.farger.get(e.modelId).has(e.localId)) _iskv.farger.get(e.modelId).set(e.localId, farg);
-    }
-    for (const [id, karta] of _iskv.farger) for (const farg of [ISKV_FARG_A, ISKV_FARG_B]) {
-      await isfFargaElement(id, [...karta].filter(([, f]) => f === farg).map(([e]) => e), farg);
-    }
+  // Krocken som visas bestämmer: ett element kan vara rött i en krock och grönt i nästa.
+  const farger = new Map();
+  for (const p of [par, ...krock.par]) for (const [e, farg] of [[p.a, ISKV_FARG_A], [p.b, ISKV_FARG_B]]) {
+    if (!e) continue;
+    if (!farger.has(e.modelId)) farger.set(e.modelId, new Map());
+    if (!farger.get(e.modelId).has(e.localId)) farger.get(e.modelId).set(e.localId, farg);
   }
+  _iskv.farger = farger;
+  await iskvMala();
+  if (min !== _iskvNr) return null;
   const plats = await iskrPlats(par);
+  if (min !== _iskvNr) return null;
   await iskvLager(par, plats);
+  if (min !== _iskvNr) return null;
   iskvRitaKort();
   iskvLasNamn(par);
   return plats;
@@ -203,16 +230,24 @@ function iskvRitaKort() {
   if (!_iskv.laddar && !k) { ruta.innerHTML = ''; return; }
   const ram = inne => `<div class="w-80 bg-white/95 border border-ads-border rounded shadow-lg text-xs">${inne}</div>`;
   if (_iskv.laddar) { ruta.innerHTML = ram('<div class="px-3 py-2 text-ads-muted">Letar upp krocken…</div>'); return; }
+  // Autodesk svarade inte: säg det, och låt det gå att fråga igen.
+  const felText = k.fel ? `Krocken kunde inte läsas ur Model Coordination (${vkEsc(k.fel)}). <button onclick="iskvForsokIgen()" class="text-ads-blue hover:underline">Försök igen</button>` : '';
   const par = k.par[_iskv.nr];
   if (!par) {
-    ruta.innerHTML = ram(`<div class="px-3 py-2 text-ads-muted">${k.fel ? `Krocken kunde inte läsas ur Model Coordination: ${vkEsc(k.fel)}`
+    ruta.innerHTML = ram(`<div class="px-3 py-2 text-ads-muted">${k.fel ? felText
+      : k.totalt && _isf.laddar ? 'Letar efter elementen medan modellerna laddas…'
       : k.totalt ? 'Elementen som krockar finns inte i den lätta modellen. Kontrollera att deras IFC-filer ingår.' : 'Ärendet är inte kopplat till någon krock.'}</div>`);
     return;
   }
   const s = par.skarning;
   const cm = m => m >= 0.1 ? `${m.toFixed(2).replace('.', ',')} m` : `${Math.max(1, Math.round(m * 1000))} mm`;
-  const lage = !s ? '' : s.typ === 'skar' ? 'Den gula linjen visar var ytorna möts.' : s.typ === 'inuti' ? 'Det ena elementet ligger helt inne i det andra.'
-    : s.typ === 'nara' ? `Elementen rör inte varandra i den här versionen. Avstånd ungefär ${cm(s.avstand)}.` : 'Bara det ena elementet finns i den lätta modellen.';
+  const gomd = [par.a, par.b].some(e => e && _isf.dolda.has(e.modelId));
+  const lage = gomd ? 'En av modellerna är dold i listan Modeller, så bara elementets kanter syns.'
+    : !s ? '' : s.typ === 'skar' ? 'Den gula linjen visar var ytorna möts.' : s.typ === 'inuti' ? 'Det ena elementet ligger helt inne i det andra.'
+    : s.typ === 'nara' ? (s.avstand === null ? 'Elementen rör inte varandra i den här versionen.'
+      : s.avstand < 0.0005 ? 'Elementen nuddar varandra i den här versionen, men går inte in i varandra.'
+      : `Elementen rör inte varandra i den här versionen. Avstånd ${cm(s.avstand)}.`)
+    : _isf.laddar ? 'Letar efter det andra elementet medan modellerna laddas…' : 'Bara det ena elementet finns i den lätta modellen.';
   const sida = (farg, e, namnMc, d, bokstav) => `
     <button ${e ? `onclick="iskvValj('${bokstav}')"` : 'disabled'} title="${e ? 'Markera elementet och se dess egenskaper' : ''}"
             class="w-full text-left flex items-start gap-2 px-3 py-1.5 ${e ? 'hover:bg-ads-gray' : 'opacity-60'}">
@@ -232,7 +267,7 @@ function iskvRitaKort() {
     ${_iskv.hopfalld ? '' : `
       <div class="py-1">${sida(ISKV_FARG_A, par.a, par.namnA, par.namn?.[0], 'a')}${sida(ISKV_FARG_B, par.b, par.namnB, par.namn?.[1], 'b')}</div>
       <div class="px-3 pb-2 text-[11px] text-ads-muted">${lage}
-        ${k.kalla === 'geometri' ? 'Uträknad ur modellen vid nålen, eftersom clashgruppen saknas eller inte gick att matcha.' : ''}
+        ${k.kalla === 'geometri' ? (k.fel ? `Uträknad ur modellen vid nålen. ${felText}` : 'Uträknad ur modellen vid nålen, eftersom clashgruppen saknas eller inte gick att matcha.') : ''}
         ${k.totalt > antal ? `${k.totalt - antal} av ärendets ${k.totalt} krockar kan inte visas.` : ''}</div>`}
     <div class="flex items-center gap-2 px-3 py-1.5 border-t border-ads-border/60">
       <span class="text-ads-muted">Omgivning</span>
@@ -242,6 +277,11 @@ function iskvRitaKort() {
       <span class="flex-1"></span>
       <button onclick="iskvZooma()" class="text-ads-blue hover:underline whitespace-nowrap" title="Närbild på stället där elementen möts">Zooma hit</button>
     </div>`);
+}
+
+function iskvForsokIgen() {
+  _iskr.vila = null;
+  if (_isv.aktiv) isfGaTillArende(_isv.aktiv, _isv.lank, false, true);
 }
 
 function iskvVaxlaKort() {

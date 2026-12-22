@@ -295,6 +295,7 @@ document.addEventListener('keydown', e => {
   if (_isko.hoger) return iskoStangHoger();
   if (_iss.fran) return iskoSnittFranYta(false);
   if (_isko.meny) return iskoMeny(_isko.meny);
+  if (_isf.mat) return void isfMat();
   if (_isf.vald) return void isfMarkera(null);
   if (_isko.stor) iskoVaxlaStor();
 });
